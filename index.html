@@ -27,6 +27,8 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
 @media(max-width:540px){.region-control{top:44px;width:min(310px,calc(100% - 28px))}}
 .route-key{display:flex;align-items:center;gap:8px;margin:0 0 10px;color:var(--muted);font-size:.84rem}.route-key[hidden]{display:none}.route-swatch{width:16px;height:6px;border-radius:3px;background:var(--route-color);flex:none}
 .route-stops{margin-top:8px;padding:6px 9px;border:1px solid #3d5552;border-radius:6px}.route-stops summary{cursor:pointer;color:#e8dcff}.route-stops ol{margin:5px 0 2px;padding-left:27px;max-height:230px;overflow:auto}.route-stops li{padding:2px 0;color:var(--muted)}.route-stops li button{padding:2px 5px;border:0;background:transparent}.route-stops li button:hover{background:#293a3d}.dot.route-stop{border-color:#d5c4fa;background:#3e3652}
+.panel-details{margin-top:8px}.panel-details summary{cursor:pointer;color:#c9e6df;font-size:.9rem}.panel-details p{margin-top:7px}#station-search{width:100%;padding:6px 9px;border-radius:6px;border:1px solid #3d5552;background:#1a292a;color:var(--text);font:inherit}
+#lower-flow{margin-top:6px;font-size:.85rem;color:#b7f4da}.heat-cell-action{display:block;width:100%;border:0;border-radius:2px;padding:1px 2px;background:transparent;color:inherit}.heat-cell-action:hover{background:#ffffff24;outline:1px solid currentColor}.heat-head form{flex:none}
 .panel-summary{height:296px;display:grid;grid-template-rows:minmax(0,1fr) auto;gap:12px}
 .panel-summary-copy{min-width:0;overflow:auto;overflow-wrap:anywhere;scrollbar-width:thin}.panel-summary-copy:focus-visible{outline:2px solid #83efde;outline-offset:-2px}
 #heatmap-open{justify-self:start}#heatmap{width:min(1280px,94vw);max-width:none;max-height:89dvh;margin:auto;padding:20px 23px;color:var(--text);background:#172125;border:1px solid var(--line);border-radius:10px}#heatmap::backdrop{background:#060a0dd1}
@@ -35,7 +37,8 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
 .heat-grid thead th{position:sticky;top:0;background:#172125;color:#dcebe8;min-width:74px;z-index:1}.heat-grid th:first-child{position:sticky;left:0;background:#172125;text-align:right;min-width:150px}.heat-grid thead th:first-child{z-index:2}
 .heat-grid td{border-radius:4px;white-space:nowrap}.heat-grid .heat-total{text-align:right;font-weight:bold;color:#c3f1de}.heat-grid tfoot th,.heat-grid tfoot td{border-top:1px solid var(--line)}
 .heat-legend{display:flex;flex-wrap:wrap;gap:5px 12px;color:var(--muted);font-size:.8rem}.heat-key::before{content:"";display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:5px;background:var(--swatch)}
-@media(max-width:760px){#heatmap{padding:13px}.heat-grid{font-size:.84rem}}
+@media(max-width:760px){#heatmap{padding:13px}#heatmap[open]{display:flex;flex-direction:column}.heat-head,.heat-note,.heat-legend{flex:none}.heat-scroll{min-height:0}.heat-grid{font-size:.84rem}}
+@media(max-width:540px){.heat-grid th:first-child{min-width:94px;max-width:104px;overflow-wrap:anywhere}.heat-head h2{font-size:1.12rem}}
 </style>
 <main class="frame">
  <div class="stage" id="stage">
@@ -45,8 +48,8 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
   <div class="hud"><span id="view-name">計畫區近看</span><span id="camera-status" role="status" hidden>旋轉視角中 · 點一下或按 Esc 結束</span><button type="button" id="north" class="north-button" aria-label="回到正北" title="回到正北，保留俯仰角度"><span id="north-arrow" aria-hidden="true">↑</span> 北</button></div>
   <div class="region-control">
    <div class="region-labels" id="region-labels" role="group" aria-label="切換地區">
-    <button type="button" data-region="0" aria-pressed="true">基地</button>
-    <button type="button" data-region="1" aria-pressed="false">綜合</button>
+    <button type="button" data-region="0" aria-pressed="true" title="南臺南交通門戶計畫區周邊公車站牌">基地</button>
+    <button type="button" data-region="1" aria-pressed="false" title="基地與臺南火車站周邊搭乘紀錄合計，每趟計一次">綜合</button>
     <button type="button" data-region="2" aria-pressed="false">臺南火車站</button>
    </div>
    <div class="region-labels rail-directions" id="rail-directions" role="group" aria-label="公車旅次方向">
@@ -83,6 +86,8 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
     <select id="route-stop-pattern"></select>
     <ol id="route-stop-list"></ol>
    </details>
+   <label for="station-search">搜尋上、下車站</label>
+   <input id="station-search" type="search" placeholder="輸入站名" aria-controls="stop destination">
    <label for="stop">定位上車站</label>
    <select id="stop"><option>載入上車站…</option></select>
    <label for="destination">定位下車站</label>
@@ -95,16 +100,21 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
    </div>
    <input id="min-flow" type="range" min="1" max="500" step="1" value="50" aria-describedby="flow-count">
    <p id="flow-count" aria-live="polite"></p>
-   <div class="row"><button id="top-view" type="button">正上方俯視</button></div>
-   <p id="camera-help" class="definition" style="margin-top:8px">觸控板在地圖上用兩指按一下，再用單指移動游標來旋轉、傾斜。點一下或按 Esc 結束。也可按住 Shift、滑鼠右鍵或滾輪鍵拖曳。</p>
+   <button id="lower-flow" type="button" hidden></button>
+   <div class="row"><button id="top-view" type="button">正上方俯視</button><button id="tilted-view" type="button">3D 傾角</button></div>
+   <details class="panel-details"><summary>操作說明</summary>
+    <p id="camera-help" class="definition">觸控板在地圖上用兩指按一下，再用單指移動游標來旋轉、傾斜。點一下或按 Esc 結束。也可按住 Shift、滑鼠右鍵或滾輪鍵拖曳。</p>
+   </details>
    <label class="chk"><input type="checkbox" id="labels">顯示所有上車站名</label>
   </section>
   <section aria-label="圖例">
    <p id="route-key" class="route-key" hidden><i id="route-swatch" class="route-swatch" aria-hidden="true"></i><span id="route-key-label"></span></p>
-   <p>距上車站的直線距離</p><div class="ramp"></div>
-   <div class="ramp-label"><span>0</span><span>0.8 km</span><span>3 km</span><span>9 km 以上</span></div>
-   <div class="legend"><span><i class="dot"></i>上車站</span><span><i class="dot end"></i>下車站</span><span><i class="dot legacy"></i>近似或更名站位</span><span id="route-stop-key" hidden><i class="dot route-stop"></i>路線沿途站牌</span></div>
-   <p class="definition" style="margin-top:8px">線寬隨票證人次增加。弧線直接連結站點，弧高按站距換算。</p>
+   <details class="panel-details"><summary>地圖圖例</summary>
+    <p>弧線顏色｜距上車站的直線距離</p><div class="ramp"></div>
+    <div class="ramp-label"><span>0</span><span>0.8 km</span><span>3 km</span><span>9 km 以上</span></div>
+    <p>站牌點位</p><div class="legend"><span><i class="dot"></i>上車站</span><span><i class="dot end"></i>下車站</span><span><i class="dot legacy"></i>近似或更名站位</span><span id="route-stop-key" hidden><i class="dot route-stop"></i>路線沿途站牌</span></div>
+    <p class="definition">線寬隨票證人次增加。弧線直接連結站點，弧高按站距換算。</p>
+   </details>
   </section>
   <section id="source-note" class="definition"></section>
  </aside>
@@ -114,10 +124,10 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
   <div><h2 id="heat-title"><span id="heat-route" class="heat-route"></span>公車上下車熱圖</h2><p id="heat-meta" class="heat-meta"></p></div>
   <form method="dialog"><button type="submit" autofocus>關閉熱圖</button></form>
  </div>
- <p class="heat-note">列為上車站，欄為下車站。同名站位合計，列出前 14 個上車站，其餘合併。熱圖計入本期所有可辨識人次。</p>
+ <p class="heat-note">列為上車站，欄為下車站。同名站位合計，列出前 14 個上車站，其餘合併。熱圖依目前篩選統計全部可辨識人次。點選單一站對的人次可在地圖定位。</p>
  <div id="heat-grid" class="heat-scroll" tabindex="0" aria-label="可捲動的公車起訖矩陣"></div>
  <div id="heat-legend" class="heat-legend"></div>
 </dialog>
 <script defer src="station-data.js?v=base-boardings"></script>
-<script defer src="map.js?v=north-button"></script>
+<script defer src="map.js?v=clear-year"></script>
 </html>

@@ -37,6 +37,7 @@ const regionalRouteShapes=[...routeShapes,...(data.railRouteShapes||[]).map(rout
 const routeOpacity=.2;
 let selectedRouteShape=null;
 const stationGroups = {stop:new Map(),destination:new Map()};
+const stationFields={stop:{side:"out",prompt:"選擇上車站"},destination:{side:"in",prompt:"選擇下車站"}};
 let drag = null, lastFrame = null, baseDirty = true;
 let rotationAnchor=null, secondaryReleaseTime=-Infinity;
 let referencePoints = [];
@@ -69,7 +70,18 @@ function groupStations(field, side) {
     group.members.push(point);
     group.total+=point[side];
   }
-  return [...groups.values()].sort((a,b)=>a.name.localeCompare(b.name,"zh-Hant"));
+}
+
+function renderStationOptions(field, preferred=byId(field).value) {
+  const control=byId(field);
+  const groups=stationGroups[field];
+  const query=stationKey(byId("station-search").value).toLowerCase();
+  const stations=[...groups.values()].filter(station=>station.key===preferred || station.key.toLowerCase().includes(query))
+    .sort((a,b)=>a.name.localeCompare(b.name,"zh-Hant"));
+  const prompt=stations.length ? stationFields[field].prompt : groups.size ? "找不到相符的站名" : "這條路線無可定位站牌";
+  control.replaceChildren(option("",prompt),...stations.map(station=>option(station.key,station.name)));
+  if(groups.has(preferred)) control.value=preferred;
+  control.disabled=!stations.length;
 }
 
 const heatColors=["#26343f","#203d3e","#23594c","#267a5b","#55a976","#a9e59a"];
@@ -104,7 +116,7 @@ function renderHeatmap() {
   }
   const ordered=totals=>[...totals.keys()].sort((a,b)=>totals.get(b)-totals.get(a)||a.localeCompare(b,"zh-Hant"));
   const allStarts=ordered(starts), endNames=ordered(ends), shown=allStarts.slice(0,14);
-  const rows=shown.map(label=>({label,counts:endNames.map(end=>matrix.get(label).get(end)||0)}));
+  const rows=shown.map(label=>({label,counts:endNames.map(end=>matrix.get(label).get(end)||0),linkable:true}));
   if(allStarts.length>shown.length){
     const other=allStarts.slice(shown.length);
     rows.push({label:"其他上車站（合計）",counts:endNames.map(end=>
@@ -123,7 +135,7 @@ function renderHeatmap() {
   const header=table.createTHead().insertRow();
   for(const label of ["上車站／下車站",...endNames,"合計"]) cell(header,"th",label).scope="col";
   const body=table.createTBody();
-  for(const {label,counts} of rows){
+  for(const {label,counts,linkable} of rows){
     const row=body.insertRow();
     cell(row,"th",label).scope="row";
     counts.forEach((count,index)=>{
@@ -132,6 +144,15 @@ function renderHeatmap() {
       node.style.backgroundColor=heatColors[bin];
       if(bin>=4) node.style.color="#152821";
       node.title=label+" → "+endNames[index]+"："+format.format(count)+" 人次";
+      if(count && linkable){
+        const button=document.createElement("button");
+        button.type="button";
+        button.className="heat-cell-action";
+        button.textContent=node.textContent;
+        button.setAttribute("aria-label",node.title+"，在地圖上定位");
+        button.addEventListener("click",()=>focusHeatPair(label,endNames[index]));
+        node.replaceChildren(button);
+      }
     });
     cell(row,"td",format.format(counts.reduce((a,b)=>a+b,0)),"heat-total");
   }
@@ -237,6 +258,7 @@ function setRegion(index, updateUrl=false) {
     flowSlider.max=max;
     flowSlider.value=initial;
     flowInput.setAttribute("aria-label",`輸入連線最低人次，1 至 ${format.format(max)}`);
+    byId("station-search").value="";
     for(const id of ["route","stop","destination"]) byId(id).value="";
     select(null);
     resetData(true,true);
@@ -251,12 +273,18 @@ function setRegion(index, updateUrl=false) {
 
 function updateFlowThreshold() {
   const threshold=Number(byId("min-flow").value);
-  shownEdges=edges.filter(edge=>edge.n>=threshold);
+  const aboveThreshold=edges.filter(edge=>edge.n>=threshold);
+  const pair=selected?.heatPair?.links;
+  shownEdges=pair ? edges.filter(edge=>edge.n>=threshold || pair.has(edge)) : aboveThreshold;
   byId("flow-value").textContent=format.format(threshold)+" 人次";
   byId("flow-value").setAttribute("aria-label","編輯連線最低人次："+threshold);
   byId("flow-count").textContent=shownEdges.length ?
-    "顯示 "+format.format(shownEdges.length)+"／"+format.format(edges.length)+" 條連線" :
-    edges.length ? "此門檻無連線，可往左調低" : "此路線無可辨識連線";
+    "顯示 "+format.format(shownEdges.length)+"／"+format.format(edges.length)+" 條連線"+
+      (shownEdges.length>aboveThreshold.length ? "（含熱圖所選站對）" : "") :
+    edges.length ? "有搭乘紀錄，起訖人次均低於目前門檻。" : "此範圍無可辨識連線";
+  const lower=byId("lower-flow");
+  lower.hidden=!!shownEdges.length || !edges.length;
+  if(!lower.hidden) lower.textContent=`降至 ${format.format(edges.at(-1).n)} 人次`;
   if(selected?.edge && !shownEdges.includes(selected.edge)) select(null);
   invalidate();
 }
@@ -398,14 +426,9 @@ function resetData(rebuildRoutes, preserveView=false) {
     format.format(ends.size) + " 個下車站牌・" + format.format(unique(edges.map(e=>e.a+"/"+e.b))) + " 組起訖" :
     "本期間無可辨識的公車起訖紀錄";
   updateRailScope(selectedMonth,monthIndex,route);
-  for(const [field, side, placeholder] of [["stop","out","選擇上車站"],["destination","in","選擇下車站"]]){
-    const stations = groupStations(field,side);
-    const control=byId(field);
-    const previousValue=preserveView ? control.value : "";
-    control.replaceChildren(option("",stations.length ? placeholder : "這條路線無可定位站牌"),
-      ...stations.map(p=>option(p.key,p.name)));
-    if(stationGroups[field].has(previousValue)) control.value=previousValue;
-    control.disabled=!stations.length;
+  for(const [field,{side}] of Object.entries(stationFields)){
+    groupStations(field,side);
+    renderStationOptions(field,preserveView ? byId(field).value : "");
   }
   let matched = null;
   if(previousSelection?.field){
@@ -431,6 +454,10 @@ function fit() {
   const within = points.filter(p=>Math.hypot(...p.p)<13200);
   const fitted = routeStopPoints.size ? [...routeStopPoints.values()] :
     within.length ? within : points.length ? points : referencePoints;
+  fitPoints(fitted,"市區近看");
+}
+
+function fitPoints(fitted, label) {
   const xs = fitted.map(p=>p.p[0]), ys = fitted.map(p=>p.p[1]);
   view.x = (Math.min(...xs)+Math.max(...xs))/2;
   view.y = (Math.min(...ys)+Math.max(...ys))/2;
@@ -439,7 +466,7 @@ function fit() {
   const spread = [[0,view.w],[1,view.h]].map(([i,size])=>
     Math.max(...screen.map(p=>Math.abs(p[i]-(i===0?view.w*.5:view.h*.53))))/view.scale/size);
   view.scale = Math.min(0.28, 0.39 / Math.max(...spread,0.000001));
-  byId("view-name").textContent = "市區近看";
+  byId("view-name").textContent=label;
   invalidate(true);
 }
 
@@ -603,7 +630,7 @@ function draw() {
   for(const edge of shownEdges) {
     const path=arc(edge);
     const active=selected?.edge===edge || selected?.id===edge.a || selected?.id===edge.b ||
-      selected?.ids?.has(selected.side==="out"?edge.a:edge.b);
+      selected?.ids?.has(selected.side==="out"?edge.a:edge.b) || selected?.heatPair?.links.has(edge);
     const alpha=selected?(active ? .97 : .14):Math.min(.67,.29+Math.log10(edge.n+1)*.10);
     const width=(active?1.5:0)+.85+Math.log10(edge.n+1)*.62;
     ctx.lineWidth=width;
@@ -629,7 +656,7 @@ function draw() {
   for(const p of [...points].sort((a,b)=>(a.in?1:0)-(b.in?1:0))) {
     const [x,y]=projected(p.p);
     const active=selected?.id===p.id || selected?.edge?.a===p.id || selected?.edge?.b===p.id ||
-      selected?.ids?.has(p.id);
+      selected?.ids?.has(p.id) || selected?.heatPair?.ids.has(p.id);
     if(x<0||x>view.w||y<0||y>view.h) continue;
     const radius=p.in?4.1:2.45;
     ctx.beginPath();ctx.arc(x,y,active?radius+2:radius,0,Math.PI*2);
@@ -645,7 +672,8 @@ function draw() {
   const ranked=[...visiblePoints].sort((a,b)=>Number(Boolean(hubPoint(b.p)))-Number(Boolean(hubPoint(a.p))) ||
     (b.p.out+b.p.in)-(a.p.out+a.p.in));
   for(const {p,x,y} of ranked) {
-    if(!(hubPoint(p)||selected?.id===p.id||selected?.ids?.has(p.id)||labels||p.out>1300||p.in>2700)) continue;
+    if(!(hubPoint(p)||selected?.id===p.id||selected?.ids?.has(p.id)||selected?.heatPair?.ids.has(p.id)||
+      labels||p.out>1300||p.in>2700)) continue;
     const w=ctx.measureText(p.name).width, box=[x+7,y-15,x+w+13,y+1];
     if(box[2]>view.w||box[1]<0||(!labels&&boxes.some(b=>b[0]<box[2]&&b[2]>box[0]&&b[1]<box[3]&&b[3]>box[1]))) continue;
     boxes.push(box);ctx.lineWidth=3;ctx.strokeStyle="#11191c";ctx.fillStyle=p.in?"#ffe7aa":"#d5f1e6";
@@ -686,6 +714,10 @@ function find(x,y) {
 }
 
 function description(obj) {
+  if(obj.heatPair){
+    const {start,end,count,links}=obj.heatPair;
+    return [start+" → "+end,format.format(count)+" 人次 · "+format.format(links.size)+" 條連線"];
+  }
   if(obj.routeStopId){
     const routes=[...new Set(stopPatterns.filter(pattern=>pattern.stops.some(([,id])=>id===obj.routeStopId))
       .map(pattern=>pattern.route))];
@@ -706,6 +738,7 @@ function description(obj) {
 }
 
 function select(obj) {
+  const refreshThreshold=selected?.heatPair || obj?.heatPair;
   selected=obj;
   const detail=byId("detail");
   detail.replaceChildren();
@@ -713,7 +746,23 @@ function select(obj) {
     const [title,line]=description(obj), heading=document.createElement("strong");
     heading.textContent=title;detail.append(heading,line);
   }else detail.textContent="指向或點選弧線及站點可查看明細。";
-  invalidate();
+  if(refreshThreshold) updateFlowThreshold();
+  else invalidate();
+}
+
+function focusHeatPair(start, end) {
+  const matching=edges.filter(edge=>heatStation(edge.a)===start && heatStation(edge.b)===end);
+  if(!matching.length) return;
+  const ids=new Set(matching.flatMap(edge=>[edge.a,edge.b]));
+  const count=matching.reduce((sum,edge)=>sum+edge.n,0);
+  select({heatPair:{start,end,count,ids,links:new Set(matching)}});
+  const representative=matching.at(-1);
+  renderStationOptions("stop",stationKey(data.nodes[representative.a].name));
+  renderStationOptions("destination",stationKey(data.nodes[representative.b].name));
+  fitPoints([...ids].map(id=>data.nodes[id]),"熱圖站對｜"+start+" → "+end);
+  byId("heatmap").close();
+  if(map.getBoundingClientRect().top<0) map.scrollIntoView({block:"start"});
+  canvas.focus({preventScroll:true});
 }
 
 function selectMapHit(hit) {
@@ -726,8 +775,8 @@ function selectMapHit(hit) {
     routeControl.value=route;
     resetData(false,true);
   }
-  byId("stop").value=stationKey(data.nodes[edge.a].name);
-  byId("destination").value=stationKey(data.nodes[edge.b].name);
+  renderStationOptions("stop",stationKey(data.nodes[edge.a].name));
+  renderStationOptions("destination",stationKey(data.nodes[edge.b].name));
 }
 
 function pan(dx,dy) {
@@ -863,11 +912,18 @@ byId("route-stop-list").addEventListener("click",e=>{
 });
 byId("clear-selection").addEventListener("click",()=>{
   for(const id of ["route","stop","destination"]) byId(id).value="";
+  monthSelect.value="";
+  byId("station-search").value="";
   select(null);
-  resetData(false,true);
+  resetData(true,true);
 });
 byId("min-flow").addEventListener("input",updateFlowThreshold);
 const flowSlider=byId("min-flow"), flowButton=byId("flow-value"), flowInput=byId("flow-input");
+byId("lower-flow").addEventListener("click",()=>{
+  flowSlider.value=edges.at(-1).n;
+  updateFlowThreshold();
+  flowSlider.focus();
+});
 flowButton.addEventListener("click",()=>{
   flowInput.value=flowSlider.value;
   flowButton.hidden=true;
@@ -892,7 +948,10 @@ flowInput.addEventListener("keydown",e=>{
   e.preventDefault();
   finishFlowEdit(e.key==="Enter",true);
 });
-for(const field of ["stop","destination"]){
+byId("station-search").addEventListener("input",()=>{
+  for(const field of Object.keys(stationFields)) renderStationOptions(field);
+});
+for(const field of Object.keys(stationFields)){
   byId(field).addEventListener("change",e=>{
     const group=stationGroups[field].get(e.target.value);
     byId(field==="stop"?"destination":"stop").value="";
@@ -909,7 +968,12 @@ for(const field of ["stop","destination"]){
     select(group||null);
   });
 }
-byId("top-view").addEventListener("click",()=>setCamera(0,0));
+let rememberedTilt=.62;
+byId("top-view").addEventListener("click",()=>{
+  if(view.pitch>=.1) rememberedTilt=view.pitch;
+  setCamera(0,0);
+});
+byId("tilted-view").addEventListener("click",()=>setCamera(view.a,rememberedTilt));
 byId("north").addEventListener("click",()=>setCamera(0,view.pitch));
 byId("heatmap-open").addEventListener("click",()=>{
   renderHeatmap();
