@@ -56,9 +56,8 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
  .mobile-flow-toggle small{font-weight:normal;font-size:.68rem;color:#b5cbc8}
  .mobile-month-control{width:44px;display:grid;justify-items:center;gap:2px;padding:4px 0;border:1px solid #3d5552;border-radius:6px;background:#131e22f5;color:#b7f4da;font-size:.67rem;font-variant-numeric:tabular-nums;line-height:1.25}
  #mobile-month-slider{pointer-events:auto;writing-mode:vertical-lr;direction:rtl;width:34px;height:clamp(124px,26dvh,224px);max-height:calc(100dvh - 205px - env(safe-area-inset-bottom));margin:0;touch-action:none;cursor:ns-resize}
- .mobile-month-display{display:block;position:relative;margin-bottom:4px;text-align:center;color:#b7f4da;font-size:1rem;font-weight:bold;font-variant-numeric:tabular-nums}
- .mobile-link-info{position:absolute;bottom:0;left:calc(50% + 33px);right:54px;padding:4px 5px;border:1px solid #3d5552;border-radius:6px;background:#131e22f5;text-align:left;color:var(--text);font-size:.75rem;font-weight:normal;line-height:1.25;overflow-wrap:anywhere}
- .mobile-link-info strong,.mobile-link-info span{display:block}.mobile-link-info strong{color:#b7f4da;font-size:.85rem}
+ .mobile-month-display{display:block;margin-bottom:4px;padding-inline:50px;text-align:center;color:#b7f4da;font-size:1rem;font-weight:bold;font-variant-numeric:tabular-nums}
+ .mobile-link-info{color:var(--text);font-weight:normal}.mobile-link-info strong,.mobile-link-info span{white-space:nowrap}
  .panel{z-index:4;inset:auto 0 0;width:auto;height:var(--dock-height);padding:0 max(12px,env(safe-area-inset-right)) env(safe-area-inset-bottom) max(12px,env(safe-area-inset-left));border:1px solid var(--line);border-bottom:0;border-radius:15px 15px 0 0;overflow:hidden;display:flex;flex-direction:column}
  .frame.panel-open .panel{height:min(72dvh,590px);box-shadow:0 -10px 32px #0007}
  .mobile-panel-toggle{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:7px;min-height:53px;width:100%;padding:13px 3px 3px;border:0;background:transparent;text-align:left;touch-action:none;position:relative;flex:none}
@@ -73,8 +72,8 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
  #heatmap{max-height:min(89dvh,calc(100dvh - 20px));padding:13px}#heatmap[open]{display:flex;flex-direction:column}
  .heat-head,.heat-note,.heat-legend{flex:none}.heat-scroll{min-height:0}.heat-grid{font-size:.84rem}.heat-cell-action{min-height:27px}
 }
-@media(pointer:coarse) and (orientation:landscape) and (max-height:500px){.region-control{top:max(8px,env(safe-area-inset-top))}#view-name,#camera-status{max-width:max(72px,calc(50% - 184px))}.mobile-map-tools{flex-direction:row;align-items:flex-end;bottom:26px}.mobile-filter-tools{bottom:26px}.mobile-link-info{right:152px}}
-@media(max-width:480px) and (max-height:620px){.mobile-map-tools{flex-direction:row;align-items:flex-end}#mobile-month-slider{height:132px}.mobile-month-display{text-align:left;padding-left:calc(23% - 25px)}.mobile-link-info{left:calc(23% + 34px);right:148px}}
+@media(pointer:coarse) and (orientation:landscape) and (max-height:500px){.region-control{top:max(8px,env(safe-area-inset-top))}#view-name,#camera-status{max-width:max(72px,calc(50% - 184px))}.mobile-map-tools{flex-direction:row;align-items:flex-end;bottom:26px}.mobile-filter-tools{bottom:26px}.mobile-month-display{padding-right:152px}}
+@media(max-width:480px) and (max-height:620px){.mobile-map-tools{flex-direction:row;align-items:flex-end}#mobile-month-slider{height:132px}.mobile-month-display{text-align:left;padding-left:max(53px,calc(23% - 25px));padding-right:148px}}
 </style>
 <main class="frame">
  <div class="stage" id="stage">
@@ -112,7 +111,7 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
   <div class="footer">
    <div class="mobile-month-display">
     <span id="mobile-month-label" aria-hidden="true">全年</span>
-    <div id="mobile-link-info" class="mobile-link-info" role="status" aria-atomic="true" hidden><strong id="mobile-link-route"></strong><span id="mobile-link-trips"></span><span id="mobile-link-distance"></span></div>
+    <span id="mobile-link-info" class="mobile-link-info" role="status" aria-atomic="true" hidden> · <strong id="mobile-link-route"></strong> · <span id="mobile-link-trips"></span> · <span id="mobile-link-distance"></span></span>
    </div>
    <span id="osm-credit" hidden><a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a>　© <a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a>　© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>　·　</span><span>計畫區：南臺南交通門戶專案　·　TWD97 / TM2 121</span>
   </div>
