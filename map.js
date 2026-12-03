@@ -671,20 +671,19 @@ function draw(time) {
   const labels=byId("labels").checked;
   const boxes=[];
   const compact=compactMap.matches;
-  const mobileArrivalRadius=1.2+2*Math.min(1,view.scale/.16);
+  const compactStopRadius=1.2+2*Math.min(1,view.scale/.16);
   for(const p of [...points].sort((a,b)=>(a.in?1:0)-(b.in?1:0))) {
     const [x,y]=projected(p.p);
     const active=selected?.id===p.id || selected?.edge?.a===p.id || selected?.edge?.b===p.id ||
       selected?.ids?.has(p.id) || selected?.heatPair?.ids.has(p.id);
     if(x<0||x>view.w||y<0||y>view.h) continue;
-    const compactArrival=compact && p.in;
-    const radius=p.in ? (compactArrival ? mobileArrivalRadius : 4.1) : 2.45;
+    const radius=compact ? compactStopRadius : p.in ? 4.1 : 2.45;
     const markerRadius=active ? Math.max(4.1,radius+2) : radius;
     ctx.beginPath();ctx.arc(x,y,markerRadius,0,Math.PI*2);
-    ctx.fillStyle=p.in?"#ffda83":"#59dccc";ctx.strokeStyle="#101c1d";ctx.lineWidth=compactArrival ? .7 : 1;
+    ctx.fillStyle=p.in?"#ffda83":"#59dccc";ctx.strokeStyle="#101c1d";ctx.lineWidth=compact ? .7 : 1;
     ctx.fill();ctx.stroke();
     if(p.method!=="站牌代碼"){
-      const ringRadius=compactArrival ? markerRadius+.8 : radius+2;
+      const ringRadius=compact ? markerRadius+.8 : radius+2;
       ctx.setLineDash([2,2]);ctx.strokeStyle="#dbefef";ctx.beginPath();ctx.arc(x,y,ringRadius,0,Math.PI*2);ctx.stroke();ctx.setLineDash([]);
     }
     visiblePoints.push({p,x,y});
@@ -778,6 +777,13 @@ function select(obj) {
     byId("mobile-panel-title").textContent=title;
   }else detail.textContent="指向或點選弧線及站點可查看明細。";
   if(!obj) byId("mobile-panel-title").textContent=regionTitles[region];
+  const edge=obj?.edge;
+  byId("mobile-link-info").hidden=!edge;
+  if(edge){
+    byId("mobile-link-route").textContent=/^\d+$/.test(edge.r) ? edge.r+" 路" : edge.r;
+    byId("mobile-link-trips").textContent=format.format(edge.n)+(edge.g?" 筆候選":" 人次");
+    byId("mobile-link-distance").textContent=(edge.m/1000).toFixed(2)+" km";
+  }
   if(refreshThreshold) updateFlowThreshold();
   else invalidate();
 }
