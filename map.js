@@ -17,8 +17,9 @@ const routeReforms = {
 const secondRouteReform={month:"2026-04", before:"舊2", after:["102"], label:"舊 2 → 102（4/22）"};
 const regionTitles=["南臺南副都心","基地與臺南火車站","臺南火車站周邊"];
 const regionHashes=["#base","#combined","#rail"];
-const baseFlow={initial:50,max:500};
+const baseFlow={initial:50,max:1000};
 const regionalFlow={initial:1000,max:5000};
+const flowPresets=[10,50,150,1000];
 let region=0;
 const directionsByRegion=["in",null,"both"];
 const baseLinks=data.links.filter(e=>e.g===0);
@@ -286,6 +287,8 @@ function updateFlowThreshold() {
   shownEdges=pair ? edges.filter(edge=>edge.n>=threshold || pair.has(edge)) : aboveThreshold;
   byId("flow-value").textContent=format.format(threshold)+" 人次";
   byId("flow-value").setAttribute("aria-label","編輯連線最低人次："+threshold);
+  byId("mobile-flow-value").textContent=threshold;
+  byId("mobile-flow-toggle").setAttribute("aria-label",`連線最低人次 ${threshold}，點按切換至 ${nextFlowPreset(threshold)} 人次`);
   byId("flow-count").textContent=shownEdges.length ?
     "顯示 "+format.format(shownEdges.length)+"／"+format.format(edges.length)+" 條連線"+
       (shownEdges.length>aboveThreshold.length ? "（含熱圖所選站對）" : "") :
@@ -358,6 +361,7 @@ function resetData(rebuildRoutes, preserveView=false) {
       !railStationIds.has(a) && railStationIds.has(b)) : regionalRecords;
   const selectedMonth = byId("month").value;
   const monthIndex = (data.months || []).indexOf(selectedMonth);
+  syncMobileMonth(selectedMonth,monthIndex);
   const three = routePeriod(routeReforms.three,selectedMonth);
   const five = routePeriod(routeReforms.five,selectedMonth);
   const two = routePeriod(secondRouteReform,selectedMonth);
@@ -1141,6 +1145,22 @@ const monthSelect=byId("month");
 monthSelect.title="滾輪只切換月份。若要查看全年，請點開清單選擇。";
 monthSelect.addEventListener("change",()=>resetData(true,true));
 enableWheelSelection(monthSelect);
+const mobileMonthSlider=byId("mobile-month-slider");
+mobileMonthSlider.max=Math.max(0,(data.months||[]).length-1);
+mobileMonthSlider.disabled=(data.months||[]).length===0;
+function syncMobileMonth(month, index) {
+  mobileMonthSlider.value=Math.max(0,index);
+  mobileMonthSlider.setAttribute("aria-valuetext",month ? month.replace("-"," 年 ")+" 月" : "全年，拖曳可切換單月");
+  byId("mobile-month-label").textContent=month ? month.replace("-","/") : "全年";
+}
+function selectMobileMonth() {
+  const month=data.months?.[Number(mobileMonthSlider.value)];
+  if(!month || month===monthSelect.value) return;
+  monthSelect.value=month;
+  monthSelect.dispatchEvent(new Event("change",{bubbles:true}));
+}
+mobileMonthSlider.addEventListener("input",selectMobileMonth);
+mobileMonthSlider.addEventListener("click",selectMobileMonth);
 const routeSelect=byId("route");
 routeSelect.title="停在這裡滾動可切換路線。若要查看全部路線，請點開清單選擇。";
 routeSelect.addEventListener("change",()=>resetData(false));
@@ -1165,6 +1185,14 @@ byId("clear-selection").addEventListener("click",()=>{
 });
 byId("min-flow").addEventListener("input",updateFlowThreshold);
 const flowSlider=byId("min-flow"), flowButton=byId("flow-value"), flowInput=byId("flow-input");
+function nextFlowPreset(current) {
+  return flowPresets.find(value=>value>current) ?? flowPresets[0];
+}
+byId("mobile-flow-toggle").addEventListener("click",()=>{
+  finishFlowEdit(false);
+  flowSlider.value=nextFlowPreset(Number(flowSlider.value));
+  updateFlowThreshold();
+});
 byId("lower-flow").addEventListener("click",()=>{
   flowSlider.value=edges.at(-1).n;
   updateFlowThreshold();
