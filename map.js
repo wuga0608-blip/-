@@ -39,8 +39,11 @@ let selectedRouteShape=null;
 const stationGroups = {stop:new Map(),destination:new Map()};
 const stationFields={stop:{side:"out",prompt:"選擇上車站"},destination:{side:"in",prompt:"選擇下車站"}};
 let drag = null, lastFrame = null, baseDirty = true;
+const reducedMotion=matchMedia("(prefers-reduced-motion: reduce)");
+let mobileMotion=null;
 let rotationAnchor=null, secondaryReleaseTime=-Infinity;
 const touchContacts=new Map();
+const touchLineRadius=14;
 let touchTap=null, touchGesture=null, touchFrame=null, lastCanvasTouch=-Infinity;
 let referencePoints = [];
 
@@ -241,6 +244,7 @@ function updateRailScope(month, monthIndex, route) {
 
 function setRegionCamera() {
   if(!view.w || !view.h) return;
+  mobileMotion=null;
   const [railX,railY]=data.railCenter||[0,0];
   const cameras=[[-385,-45,20500,13200,"計畫區近看"],
     [railX*.6,railY*.6,20500,13200,"兩區總覽"],
@@ -460,6 +464,7 @@ function fit() {
 }
 
 function fitPoints(fitted, label) {
+  mobileMotion=null;
   const xs = fitted.map(p=>p.p[0]), ys = fitted.map(p=>p.p[1]);
   view.x = (Math.min(...xs)+Math.max(...xs))/2;
   view.y = (Math.min(...ys)+Math.max(...ys))/2;
@@ -474,6 +479,7 @@ function fitPoints(fitted, label) {
 
 function resize() {
   const r = map.getBoundingClientRect();
+  if(view.w!==r.width || view.h!==r.height) mobileMotion=null;
   view.w=r.width; view.h=r.height; view.pixel=Math.min(window.devicePixelRatio||1,2);
   if(!view.scale && view.w && view.h) setRegionCamera();
   canvas.width=base.width=Math.round(r.width*view.pixel);
@@ -623,8 +629,9 @@ function drawRouteShapes(){
   ctx.restore();
 }
 
-function draw() {
+function draw(time) {
   lastFrame=null;
+  if(mobileMotion){advanceMobileMotion(time);baseDirty=true;}
   if(baseDirty){drawBase();baseDirty=false;}
   ctx.drawImage(base,0,0,view.w,view.h);
   ctx.lineCap="round"; ctx.lineJoin="round";
@@ -691,6 +698,7 @@ function draw() {
     mobileTilt.title=tilted ? "切換俯視" : "切換 3D 傾角";
   }
   byId("load-status").hidden=true;
+  if(mobileMotion) invalidate(true);
 }
 
 function segmentDistance(x,y,a,b) {
@@ -699,7 +707,7 @@ function segmentDistance(x,y,a,b) {
   return Math.hypot(x-a[0]-t*dx,y-a[1]-t*dy);
 }
 
-function find(x,y) {
+function find(x,y,lineRadius=5) {
   let best=8, hit=null;
   for(const {p,x:px,y:py} of visiblePoints){
     const gap=Math.hypot(x-px,y-py);
@@ -712,7 +720,7 @@ function find(x,y) {
     if(gap<best){best=gap;hit=station;}
   }
   if(hit) return hit;
-  best=5;
+  best=lineRadius;
   for(const {edge,path} of visibleLines){
     for(let i=1;i<path.length;i++){
       const gap=segmentDistance(x,y,path[i-1],path[i]);
@@ -791,28 +799,80 @@ function selectMapHit(hit) {
   renderStationOptions("destination",stationKey(data.nodes[edge.b].name));
 }
 
-function pan(dx,dy) {
+function translateView(dx,dy) {
   const u=dx/view.scale, v=-dy/(view.scale*Math.cos(view.pitch));
   const c=Math.cos(view.a),s=Math.sin(view.a);
-  view.x-=u*c+v*s; view.y-=-u*s+v*c; invalidate(true);
+  view.x-=u*c+v*s; view.y-=-u*s+v*c;
+}
+
+function pan(dx,dy) {
+  mobileMotion=null;
+  translateView(dx,dy);
+  invalidate(true);
 }
 
 function setCamera(angle, pitch) {
+  mobileMotion=null;
   view.a=angle;
   view.pitch=Math.max(0,Math.min(maximumPitch,pitch));
   invalidate(true);
 }
 
-function transformAt(point, ratio=1, turn=0) {
+function boundedScale(scale) { return Math.max(.008,Math.min(1.1,scale)); }
+
+function anchorTransform(point, scale, angle=view.a) {
   if(!view.scale) return;
   const u=(point.x-view.w*.5)/view.scale;
   const v=-(point.y-view.h*.53)/(view.scale*Math.cos(view.pitch));
   const c=Math.cos(view.a),s=Math.sin(view.a);
   const anchor=[view.x+u*c+v*s,view.y-u*s+v*c];
-  view.scale=Math.max(.008,Math.min(1.1,view.scale*ratio));
-  setCamera(view.a+turn,view.pitch);
+  view.scale=scale;
+  view.a=angle;
   const [x,y]=projected(anchor);
-  pan(point.x-x,point.y-y);
+  translateView(point.x-x,point.y-y);
+}
+
+function transformAt(point, ratio=1, turn=0) {
+  anchorTransform(point,boundedScale(view.scale*ratio),view.a+turn);
+  invalidate(true);
+}
+
+function smoothMobileZoom(point, ratio, decay) {
+  if(!view.scale || ratio===1) return;
+  if(reducedMotion.matches){mobileMotion=null;transformAt(point,ratio);return;}
+  const active=mobileMotion?.kind==="zoom" ? mobileMotion : null;
+  const target=boundedScale((active?.target ?? view.scale)*ratio);
+  mobileMotion={kind:"zoom",point,target,decay,last:active?.last ?? null};
+  invalidate(true);
+}
+
+function smoothMobilePan(dx,dy) {
+  if(!view.scale || (!dx && !dy)) return;
+  if(reducedMotion.matches){pan(dx,dy);return;}
+  if(mobileMotion?.kind!=="pan") mobileMotion={kind:"pan",dx:0,dy:0,decay:23,last:null};
+  mobileMotion.dx+=dx;
+  mobileMotion.dy+=dy;
+  invalidate(true);
+}
+
+function advanceMobileMotion(time) {
+  const motion=mobileMotion;
+  const elapsed=motion.last===null ? 16 : Math.min(48,Math.max(0,time-motion.last));
+  motion.last=time;
+  const fraction=1-Math.exp(-elapsed/motion.decay);
+  if(motion.kind==="zoom"){
+    const distance=Math.log(motion.target/view.scale);
+    const done=Math.abs(distance*(1-fraction))<.0015;
+    anchorTransform(motion.point,done ? motion.target : view.scale*Math.exp(distance*fraction));
+    if(done) mobileMotion=null;
+  }else{
+    const done=Math.hypot(motion.dx,motion.dy)*(1-fraction)<.15;
+    const dx=motion.dx*(done ? 1 : fraction), dy=motion.dy*(done ? 1 : fraction);
+    translateView(dx,dy);
+    motion.dx-=dx;
+    motion.dy-=dy;
+    if(done) mobileMotion=null;
+  }
 }
 
 function touchPoint(event) {
@@ -860,13 +920,15 @@ function moveTouchPair() {
     const turn=(touchGesture.rotating || intent.rotate) ? angleDelta(reference.angle,current.angle) : 0;
     touchGesture.zooming ||= intent.zoom;
     touchGesture.rotating ||= intent.rotate;
-    transformAt(initial,ratio,turn);
+    if(turn) transformAt(initial,1,turn);
+    smoothMobileZoom(initial,ratio,36);
   }
   touchGesture.previous=current;
 }
 
 function startCanvasTouch(event) {
   if(touchContacts.size===2) return;
+  mobileMotion=null;
   lastCanvasTouch=performance.now();
   canvas.setPointerCapture(event.pointerId);
   if(rotationAnchor) setPointerRotation(null);
@@ -892,7 +954,7 @@ function moveCanvasTouch(event) {
   const dx=after.x-anchor.x,dy=after.y-anchor.y;
   if(touchTap && Math.hypot(dx,dy)<6) return;
   touchTap=null;
-  if(view.scale) pan(dx,dy);
+  smoothMobilePan(dx,dy);
 }
 
 function finishCanvasTouch(event, allowTap=false) {
@@ -901,9 +963,10 @@ function finishCanvasTouch(event, allowTap=false) {
   if(touchFrame!==null){cancelAnimationFrame(touchFrame);moveTouchPair();}
   if(allowTap && touchTap && touchContacts.size===1){
     const point=touchPoint(event);
-    if(Math.hypot(point.x-touchTap.x,point.y-touchTap.y)<6) selectMapHit(find(point.x,point.y));
+    if(Math.hypot(point.x-touchTap.x,point.y-touchTap.y)<6) selectMapHit(find(point.x,point.y,touchLineRadius));
   }
   touchContacts.delete(event.pointerId);
+  if(!allowTap && !touchContacts.size) mobileMotion=null;
   touchTap=touchGesture=null;
 }
 
@@ -918,6 +981,7 @@ function setPointerRotation(anchor) {
 canvas.addEventListener("pointerdown",e=>{
   if(e.pointerType==="touch"){startCanvasTouch(e);return;}
   if(drag || e.button>2) return;
+  mobileMotion=null;
   const wasRotating=Boolean(rotationAnchor);
   if(wasRotating) setPointerRotation(null);
   if(wasRotating && e.button===0 && !e.shiftKey){e.preventDefault();return;}
@@ -984,6 +1048,7 @@ canvas.addEventListener("contextmenu",e=>{
 canvas.addEventListener("auxclick",e=>{if(e.button===1)e.preventDefault();});
 canvas.addEventListener("wheel",e=>{
   e.preventDefault();
+  mobileMotion=null;
   const point={x:e.offsetX,y:e.offsetY};
   transformAt(point,Math.exp(-e.deltaY*.001));
 },{passive:false});
@@ -991,7 +1056,7 @@ canvas.addEventListener("keydown",e=>{
   if(e.key==="Escape" && rotationAnchor){e.preventDefault();setPointerRotation(null);return;}
   const deltas={ArrowLeft:[32,0],ArrowRight:[-32,0],ArrowUp:[0,32],ArrowDown:[0,-32]};
   if(deltas[e.key]){e.preventDefault();pan(...deltas[e.key]);}
-  if(e.key==="+"||e.key==="-"||e.key==="="){view.scale=Math.max(.008,Math.min(1.1,view.scale*(e.key==="-"?.8:1.25)));invalidate(true);}
+  if(e.key==="+"||e.key==="-"||e.key==="="){mobileMotion=null;view.scale=boundedScale(view.scale*(e.key==="-"?.8:1.25));invalidate(true);}
 });
 function enableWheelSelection(control) {
   const threshold=40;
@@ -1026,6 +1091,7 @@ byId("route-stop-pattern").addEventListener("change",renderRouteStopList);
 byId("route-stop-list").addEventListener("click",e=>{
   const station=routeStopPoints.get(e.target.closest("button")?.dataset.stopId);
   if(!station) return;
+  mobileMotion=null;
   [view.x,view.y]=station.p;
   view.scale=Math.max(view.scale,.15);
   byId("view-name").textContent="沿途站牌｜"+station.name;
@@ -1078,6 +1144,7 @@ for(const field of Object.keys(stationFields)){
     const group=stationGroups[field].get(e.target.value);
     byId(field==="stop"?"destination":"stop").value="";
     if(group){
+      mobileMotion=null;
       const axes=[0,1].map(axis=>group.members.map(p=>p.p[axis]));
       const spans=axes.map(values=>Math.max(...values)-Math.min(...values));
       [view.x,view.y]=axes.map(values=>(Math.max(...values)+Math.min(...values))/2);
@@ -1091,10 +1158,12 @@ for(const field of Object.keys(stationFields)){
   });
 }
 let rememberedTilt=.62;
-byId("top-view").addEventListener("click",()=>{
+function resetTopView() {
   if(view.pitch>=.1) rememberedTilt=view.pitch;
   setCamera(0,0);
-});
+}
+byId("top-view").addEventListener("click",resetTopView);
+byId("mobile-top-view").addEventListener("click",resetTopView);
 byId("tilted-view").addEventListener("click",()=>setCamera(view.a,rememberedTilt));
 byId("mobile-tilt").addEventListener("click",()=>{
   if(view.pitch>.01){
@@ -1105,7 +1174,7 @@ byId("mobile-tilt").addEventListener("click",()=>{
 for(const [id,ratio] of [["mobile-zoom-in",1.25],["mobile-zoom-out",.8]]){
   byId(id).addEventListener("click",()=>{
     const center={x:view.w*.5,y:view.h*.53};
-    transformAt(center,ratio);
+    smoothMobileZoom(center,ratio,58);
   });
 }
 byId("north").addEventListener("click",()=>setCamera(0,view.pitch));
