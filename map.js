@@ -14,13 +14,31 @@ const routeReforms = {
   three:{month:"2026-03", before:"舊3", after:["103"], label:"舊 3 → 103（3/25）"},
   five:{month:"2026-08", before:"舊5（改制前）", after:["105","25"], label:"舊 5 → 105、25（8/21）"},
 };
+const secondRouteReform={month:"2026-04", before:"舊2", after:["102"], label:"舊 2 → 102（4/22）"};
+const regionTitles=["南臺南副都心","基地與臺南火車站","臺南火車站周邊"];
+const regionHashes=["#base","#combined","#rail"];
+const baseFlow={initial:50,max:500};
+const regionalFlow={initial:1000,max:5000};
+let region=0;
+const directionsByRegion=["in",null,"both"];
+const baseLinks=data.links.filter(e=>e.g===0);
+const regionLinks=[baseLinks,null,data.railLinks||[]];
+const baseBoardingExtra=data.baseBoardingExtra||[];
+const baseDirectionalLinks={in:subtractLinks(baseLinks,data.baseInternalArrivals||[]),
+  out:data.baseBoardings||[],both:mergeLinks([...baseLinks,...baseBoardingExtra])};
+const railStationIds=new Set(["rail-north","rail-south","rail-a","rail-b","rail-c","rail-d","rail-9913","rail-9914"]);
+const directionUnits={out:"上車人次",both:"公車旅次",in:"下車人次"};
 let edges = [], points = [], visibleLines = [], visiblePoints = [], selected = null;
 let shownEdges = [];
+let stopPatterns=[], routeStopPoints=new Map(), visibleRouteStops=[];
 const routeShapes=(data.routeShapes || []).map(route=>({...route,paths:Object.values(route.directions).flat()}));
+const regionalRouteShapes=[...routeShapes,...(data.railRouteShapes||[]).map(route=>
+  ({...route,paths:Object.values(route.directions).flat()}))];
 const routeOpacity=.2;
 let selectedRouteShape=null;
 const stationGroups = {stop:new Map(),destination:new Map()};
 let drag = null, lastFrame = null, baseDirty = true;
+let rotationAnchor=null, secondaryReleaseTime=-Infinity;
 let referencePoints = [];
 
 function projected([x,y], z=0) {
@@ -62,10 +80,14 @@ function heatStation(id) {
 }
 
 function renderHeatmap() {
-  const route=byId("route").selectedOptions[0].textContent;
+  const route=byId("route").selectedOptions[0];
+  const routeName=route.textContent.replace(/（(?:改制前|改制後|票證缺值|無可辨識票證)）| · 無可辨識票證/g, "");
+  const titleRoute=/^\d+$/.test(routeName) ? routeName+" 路" : routeName;
+  byId("heat-route").textContent=route.value ? titleRoute+"｜" : "";
   const grid=byId("heat-grid");
   grid.replaceChildren();
-  byId("heat-meta").textContent=byId("period-label").textContent+" · "+route+" · "+byId("totals").textContent;
+  byId("heat-meta").textContent=[byId("period-label").textContent,
+    ...(!route.value?[route.textContent]:[]),byId("totals").textContent].join(" · ");
   if(!edges.length){
     grid.textContent=byId("summary").textContent;
     byId("heat-legend").replaceChildren();
@@ -132,6 +154,101 @@ function routePeriod(reform, month) {
   return {before,after, ids:[...(before?[reform.before]:[]),...(after?reform.after:[])]};
 }
 
+function linkKey(edge) { return JSON.stringify([edge.r,edge.a,edge.b]); }
+
+function subtractLinks(records, deductions) {
+  const overlaps=new Map(deductions.map(edge=>[linkKey(edge),edge]));
+  return records.map(edge=>{
+    const overlap=overlaps.get(linkKey(edge));
+    return overlap ? {...edge,n:edge.n-overlap.n,
+      monthly:edge.monthly.map((count,i)=>count-overlap.monthly[i])} : edge;
+  }).filter(edge=>edge.n>0);
+}
+
+function mergeLinks(records) {
+  const groups=new Map();
+  for(const edge of records){
+    const existing=groups.get(linkKey(edge));
+    groups.set(linkKey(edge),existing ? {...edge,n:existing.n+edge.n,
+      monthly:edge.monthly.map((count,i)=>count+existing.monthly[i])} : edge);
+  }
+  return [...groups.values()];
+}
+
+function combinedLinks() {
+  return mergeLinks([...subtractLinks(baseLinks,data.railOverlap||[]),
+    ...subtractLinks(baseBoardingExtra,data.baseBoardRailOverlap||[]),...regionLinks[2]]);
+}
+
+function tripScope(direction) {
+  const area=region===0 ? "基地" : "火車站周邊";
+  return {out:`從${area}站牌上車，前往其他站。`,
+    both:`在${area}站牌上車或下車，每趟計一次。`,
+    in:`從其他站上車，在${area}站牌下車。`}[direction];
+}
+
+function updateRailScope(month, monthIndex, route) {
+  const scope=byId("rail-scope");
+  scope.hidden=false;
+  const direction=directionsByRegion[region];
+  const stat=monthly=>monthIndex<0 ? (monthly||[]).reduce((a,b)=>a+b,0) : (monthly||[])[monthIndex]||0;
+  const boardUnlocated=stat(data.baseBoardAudit?.unlocated);
+  byId("source-note").textContent="資料：臺南市公車電子票證 TO1A、2026/10/29 公車站牌圖層。"+
+    "月份按票證資料代表日期統計。"+(region ?
+    "火車站頁沿用既有 36 條路線及其前身，包含前站與後站香格里拉飯店兩側。舊圓環站點為約略位置。" :
+    "部分舊代碼按同名或鄰近站位定位。105、25 改制後的計畫區下車量缺值。");
+  if(!region){
+    scope.textContent=tripScope(direction)+(!route && direction!=="in" && boardUnlocated ?
+      "另有 "+format.format(boardUnlocated)+" 人次因站位未能確認而未繪入。" : "");
+    return;
+  }
+  const notice=document.createElement("a");
+  notice.href=data.railStationNotice; notice.target="_blank"; notice.rel="noopener";
+  notice.textContent="3/7 改站公告";
+  const dates=!month || month==="2026-03" ? "舊北、南站計至 3/6，3/7 起採 A、B、C、D 站。" :
+    month<"2026-03" ? "前站採舊北站、舊南站。" : "前站採成功路 A、B 與中山路 C、D 站。";
+  const overlap=stat(data.railAudit?.overlap)+stat(data.baseBoardAudit?.extraRailOverlap);
+  const coverage=region===2 ? tripScope(direction) : "基地與火車站周邊上下車合計"+
+    (!route ? "，已扣除 "+format.format(overlap)+" 重複人次。" : "，同一趟只計一次。");
+  const missing=stat(data.railAudit?.unlocated)+(region===1 ? boardUnlocated : 0);
+  const unlocated=!route && (region===1 || direction==="both") && missing ?
+    "另有 "+format.format(missing)+" 人次因站位未能確認而未繪入。" : "";
+  scope.replaceChildren(dates+coverage+unlocated+" ",notice);
+}
+
+function setRegionCamera() {
+  if(!view.w || !view.h) return;
+  const [railX,railY]=data.railCenter||[0,0];
+  const cameras=[[-385,-45,20500,13200,"計畫區近看"],
+    [railX*.6,railY*.6,20500,13200,"兩區總覽"],
+    [railX,railY,15400,10500,"臺南火車站近看"]];
+  const [x,y,width,height,label]=cameras[region];
+  Object.assign(view,{x,y,scale:Math.min(view.w/width,view.h/height),a:0,pitch:0});
+  byId("view-name").textContent=label;
+  invalidate(true);
+}
+
+function setRegion(index, updateUrl=false) {
+  if(region!==index){
+    region=index;
+    if(updateUrl && location.hash!==regionHashes[index]) history.pushState(null,"",regionHashes[index]);
+    finishFlowEdit(false);
+    const {initial,max}=region ? regionalFlow : baseFlow;
+    flowSlider.max=max;
+    flowSlider.value=initial;
+    flowInput.setAttribute("aria-label",`輸入連線最低人次，1 至 ${format.format(max)}`);
+    for(const id of ["route","stop","destination"]) byId(id).value="";
+    select(null);
+    resetData(true,true);
+    setRegionCamera();
+  }
+  byId("region-heading").textContent=regionTitles[index];
+  refreshDirectionButtons();
+  document.title=regionTitles[index]+"公車起訖圖";
+  for(const button of byId("region-labels").children)
+    button.setAttribute("aria-pressed",Number(button.dataset.region)===index);
+}
+
 function updateFlowThreshold() {
   const threshold=Number(byId("min-flow").value);
   shownEdges=edges.filter(edge=>edge.n>=threshold);
@@ -144,34 +261,97 @@ function updateFlowThreshold() {
   invalidate();
 }
 
+function renderRouteStopList() {
+  const pattern=stopPatterns[Number(byId("route-stop-pattern").value)];
+  const list=byId("route-stop-list");
+  list.replaceChildren();
+  if(!pattern) return;
+  for(const [number,id] of pattern.stops){
+    const station=data.routeStopNodes[id];
+    const row=document.createElement("li");
+    row.value=number;
+    if(station.p){
+      const button=document.createElement("button");
+      button.type="button";
+      button.dataset.stopId=id;
+      button.textContent=station.name;
+      row.append(button);
+    }else row.textContent=station.name+"（站位待確認）";
+    list.append(row);
+  }
+}
+
+function updateRouteStops(routes, month) {
+  const selectPattern=byId("route-stop-pattern");
+  const previous=stopPatterns[Number(selectPattern.value)];
+  stopPatterns=routes.flatMap(route=>(data.routeStopPatterns?.[route]||[]).filter(pattern=>
+    !pattern.era || !month || month==="2026-03" || pattern.era===(month<"2026-03"?"before":"after"))
+    .map(pattern=>({...pattern,route})));
+  const ids=new Set(stopPatterns.flatMap(pattern=>pattern.stops.map(([,id])=>id)));
+  routeStopPoints=new Map([...ids].flatMap(id=>{
+    const stop=data.routeStopNodes[id];
+    return stop.p ? [[id,{...stop,routeStopId:id}]] : [];
+  }));
+  const details=byId("route-stops");
+  details.hidden=!routes.length;
+  byId("route-stop-key").hidden=!routeStopPoints.size;
+  const text=byId("route-stop-source");
+  if(!routes.length){details.open=false;return;}
+  const legacy=stopPatterns.some(pattern=>pattern.era);
+  const current=stopPatterns.some(pattern=>!pattern.era);
+  const unmapped=ids.size-routeStopPoints.size;
+  text.textContent=[current?"現行站序採 2026/10/29 路網。":"",
+    legacy?"舊線站序來自票證可辨識的停靠紀錄，可能少於完整班表。":"",
+    unmapped?`${format.format(unmapped)} 個站牌待確認位置。`:""].filter(Boolean).join("");
+  byId("route-stop-summary").textContent=ids.size ? `沿途站牌（${format.format(ids.size)} 個站牌）` : "沿途站牌";
+  selectPattern.replaceChildren(...(stopPatterns.length ? stopPatterns.map((pattern,index)=>option(index,
+    routes.length>1 && !pattern.era ? `${pattern.route}｜${pattern.label}` : pattern.label)) : [option("","本期無可辨識站序")]));
+  selectPattern.disabled=!stopPatterns.length;
+  const match=stopPatterns.findIndex(pattern=>pattern.route===previous?.route && pattern.label===previous.label);
+  if(match>=0) selectPattern.value=match;
+  renderRouteStopList();
+}
+
 function resetData(rebuildRoutes, preserveView=false) {
   const previousSelection = preserveView ? selected : null;
-  const records = data.links.filter(e => e.g === 0);
+  const direction=directionsByRegion[region];
+  const regionalRecords = regionLinks[region] || (regionLinks[region]=combinedLinks());
+  const records = region===0 ? baseDirectionalLinks[direction] : region===2 && direction!=="both" ? regionalRecords.filter(({a,b})=>
+    direction==="out" ? railStationIds.has(a) && !railStationIds.has(b) :
+      !railStationIds.has(a) && railStationIds.has(b)) : regionalRecords;
   const selectedMonth = byId("month").value;
   const monthIndex = (data.months || []).indexOf(selectedMonth);
   const three = routePeriod(routeReforms.three,selectedMonth);
   const five = routePeriod(routeReforms.five,selectedMonth);
+  const two = routePeriod(secondRouteReform,selectedMonth);
+  const availableRoutes=new Set(records.filter(e=>monthIndex<0 || e.monthly[monthIndex]>0).map(e=>e.r));
   byId("period-label").textContent = monthIndex < 0 ? "2025/11/01 – 2026/10/31" :
     selectedMonth.replace("-", " 年 ") + " 月";
   if (rebuildRoutes) {
     const control=byId("route");
     const previous=preserveView ? control.value : "";
-    const routes = [...new Set(records.map(e=>e.r))].sort((a,b)=>a.localeCompare(b,"zh-Hant",{numeric:true}));
-    const otherRoutes=routes.filter(r=>r!=="103" && r!==routeReforms.five.before);
+    const routes = [...new Set([...records.map(e=>e.r),...(region ? data.railRouteNames : [])])]
+      .sort((a,b)=>a.localeCompare(b,"zh-Hant",{numeric:true}));
+    const groupedRoutes=new Set(["102","舊2","103","舊3",routeReforms.five.before,...routeReforms.five.after]);
+    const otherRoutes=routes.filter(r=>!groupedRoutes.has(r) &&
+      (r!=="107" || !selectedMonth || selectedMonth>="2026-03"));
+    const routeOption=(r)=>option(r,region && !availableRoutes.has(r) ? r+"（無可辨識票證）" : r);
     const reformOptions=[
+      ...(region ? [option("102",two.before && two.after ? "舊 2 路／102 路" : two.before ?
+        "舊 2 路（改制前）" : "102 路（改制後）"+(availableRoutes.has("102")?"":" · 無可辨識票證"))] : []),
       option("103",three.before && three.after ? "舊 3 路／103 路" : three.before ?
         "舊 3 路（改制前）" : "103 路（改制後）"),
       option("former-five",five.before && five.after ? "舊 5 路／105、25 路" : five.before ?
         "舊 5 路（改制前）" : "105、25 路（改制後）"),
-      ...(five.after?routeReforms.five.after.map(r=>option(r,r+"（票證缺值）")):[]),
+      ...(five.after?routeReforms.five.after.map(r=>option(r,availableRoutes.has(r)?r:r+"（票證缺值）")):[]),
     ];
-    control.replaceChildren(option("", "全部路線"), ...reformOptions, ...otherRoutes.map(r=>option(r,r)));
+    control.replaceChildren(option("", "全部路線"), ...reformOptions, ...otherRoutes.map(routeOption));
     const next=!five.after && routeReforms.five.after.includes(previous) ? "former-five" : previous;
     if(Array.from(control.options).some(item=>item.value===next)) control.value=next;
   }
   const route = byId("route").value;
-  selectedRouteShape=(route!=="103" || three.after) ?
-    routeShapes.find(shape=>shape.name===route) || null : null;
+  selectedRouteShape=(route!=="103" || three.after) && (route!=="102" || two.after) ?
+    (region ? regionalRouteShapes : routeShapes).find(shape=>shape.name===route) || null : null;
   byId("route-key").hidden=!selectedRouteShape;
   if(selectedRouteShape){
     byId("route-swatch").style.setProperty("--route-color",selectedRouteShape.color);
@@ -179,9 +359,10 @@ function resetData(rebuildRoutes, preserveView=false) {
     byId("route-key-label").textContent=selectedRouteShape.name+" 現行路線 · "+format.format(routeOpacity*100)+"% 不透明度";
     byId("route-key").title=data.routeShapesSource;
   }
-  const familyRoutes = route==="103" ? three.ids : route==="former-five" ? five.ids : null;
-  const applicable = new Set([...three.ids,...five.ids]);
-  const reformIds = new Set(Object.values(routeReforms).flatMap(r=>[r.before,...r.after]));
+  const familyRoutes = route==="103" ? three.ids : route==="former-five" ? five.ids : route==="102" ? two.ids : null;
+  updateRouteStops(route ? familyRoutes || [route] : [], selectedMonth);
+  const applicable = new Set([...three.ids,...five.ids,...two.ids]);
+  const reformIds = new Set([...Object.values(routeReforms),secondRouteReform].flatMap(r=>[r.before,...r.after]));
   const routeRecords = records.filter(e=>(!reformIds.has(e.r) || applicable.has(e.r)) &&
     (!route || (familyRoutes ? familyRoutes.includes(e.r) : e.r===route)));
   edges = (monthIndex < 0 ? routeRecords : routeRecords.map(e=>({...e,n:e.monthly[monthIndex]})))
@@ -196,22 +377,27 @@ function resetData(rebuildRoutes, preserveView=false) {
   }));
   const unique = (values) => new Set(values).size;
   const total = edges.reduce((a,b)=>a+b.n,0);
-  const lacksOldThree = three.before && (!route || route==="103");
+  const lacksOldThree = !region && three.before && (!route || route==="103") && !availableRoutes.has("舊3");
   const lacksNewFive = five.after && (!route || route==="former-five" || routeReforms.five.after.includes(route));
-  const missing = !edges.length && !!route && (lacksOldThree || lacksNewFive);
+  const missing = !edges.length && !!route && (region || lacksOldThree || lacksNewFive);
   const notices=[];
-  if(lacksOldThree) notices.push("舊 3 缺可辨識的計畫區下車紀錄");
-  if(lacksNewFive) notices.push("105、25 計畫區下車量缺值");
+  if(lacksOldThree) notices.push("舊 3 缺可辨識的計畫區票證");
+  if(lacksNewFive){
+    const missingCodes=routeReforms.five.after.filter(r=>!availableRoutes.has(r) && (!route || route==="former-five" || route===r));
+    if(missingCodes.length) notices.push(missingCodes.join("、")+" 無可辨識票證");
+  }
   const reformStatus=byId("reform-status");
   reformStatus.textContent=
-    [three.before && three.after ? routeReforms.three.label : "",
+    [region && two.before && two.after && (!route || route==="102") ? secondRouteReform.label : "",
+     three.before && three.after ? routeReforms.three.label : "",
      five.before && five.after ? routeReforms.five.label : "",...notices].filter(Boolean).join("。");
   reformStatus.hidden=!reformStatus.textContent;
   byId("totals").textContent = missing ? "票證資料缺值" :
-    format.format(total) + " 下車人次";
+    format.format(total) + " " + (directionUnits[direction] || "公車旅次");
   byId("summary").textContent = edges.length ? format.format(starts.size) + " 個上車站牌・" +
     format.format(ends.size) + " 個下車站牌・" + format.format(unique(edges.map(e=>e.a+"/"+e.b))) + " 組起訖" :
-    "本期間無可辨識的計畫區下車紀錄";
+    "本期間無可辨識的公車起訖紀錄";
+  updateRailScope(selectedMonth,monthIndex,route);
   for(const [field, side, placeholder] of [["stop","out","選擇上車站"],["destination","in","選擇下車站"]]){
     const stations = groupStations(field,side);
     const control=byId(field);
@@ -224,6 +410,8 @@ function resetData(rebuildRoutes, preserveView=false) {
   let matched = null;
   if(previousSelection?.field){
     matched=stationGroups[previousSelection.field].get(previousSelection.key) || null;
+  }else if(previousSelection?.routeStopId){
+    matched=routeStopPoints.get(previousSelection.routeStopId) || null;
   }else if(previousSelection?.id){
     matched = points.find(point=>point.id===previousSelection.id) || null;
   }else if(previousSelection?.edge){
@@ -239,9 +427,10 @@ function resetData(rebuildRoutes, preserveView=false) {
 
 function fit() {
   if(!view.w || !view.h) return;
-  let fitted = points.length ? points : referencePoints;
+  if(region && !points.length && !routeStopPoints.size){setRegionCamera();return;}
   const within = points.filter(p=>Math.hypot(...p.p)<13200);
-  if(within.length) fitted = within;
+  const fitted = routeStopPoints.size ? [...routeStopPoints.values()] :
+    within.length ? within : points.length ? points : referencePoints;
   const xs = fitted.map(p=>p.p[0]), ys = fitted.map(p=>p.p[1]);
   view.x = (Math.min(...xs)+Math.max(...xs))/2;
   view.y = (Math.min(...ys)+Math.max(...ys))/2;
@@ -257,7 +446,7 @@ function fit() {
 function resize() {
   const r = map.getBoundingClientRect();
   view.w=r.width; view.h=r.height; view.pixel=Math.min(window.devicePixelRatio||1,2);
-  if(!view.scale && view.w && view.h) view.scale=Math.min(view.w/20500,view.h/13200);
+  if(!view.scale && view.w && view.h) setRegionCamera();
   canvas.width=base.width=Math.round(r.width*view.pixel);
   canvas.height=base.height=Math.round(r.height*view.pixel);
   ctx.setTransform(view.pixel,0,0,view.pixel,0,0);
@@ -322,15 +511,17 @@ function drawBase() {
     strokes(data.districts,"#57727488",.85,[3,5]);
     strokes(data.rail,"#78888770",1.05,[2,4]);
   }
-  strokes(data.area,"#9cf2db9e",1.4,[5,3]);
+  if(region!==2) strokes(data.area,"#9cf2db9e",1.4,[5,3]);
   bg.restore();
   if(!data.osm){
     bg.fillStyle="#a7bbb78c"; bg.font='13px "Microsoft JhengHei",sans-serif'; bg.textAlign="center";
     for(const [name,p] of data.districtNames) bg.fillText(name,...projected(p));
   }
-  const site=projected([0,0]);
   bg.fillStyle="#b2dad0"; bg.font='12px "Microsoft JhengHei",sans-serif';bg.textAlign="center";
-  bg.fillText("計畫區",site[0],site[1]+19);
+  if(region!==2){
+    const site=projected([0,0]);
+    bg.fillText("計畫區",site[0],site[1]+19);
+  }
 }
 
 function color(m, alpha) {
@@ -423,6 +614,16 @@ function draw() {
     visibleLines.push({edge,path});
   }
   drawRouteShapes();
+  visibleRouteStops=[];
+  for(const station of routeStopPoints.values()){
+    const [x,y]=projected(station.p);
+    if(x<0 || x>view.w || y<0 || y>view.h) continue;
+    const active=selected?.routeStopId===station.routeStopId;
+    ctx.beginPath();ctx.arc(x,y,active?5.5:3.2,0,Math.PI*2);
+    ctx.fillStyle=active?"#e9dcff":"#3e3652";ctx.strokeStyle="#d5c4fa";ctx.lineWidth=1.25;
+    ctx.fill();ctx.stroke();
+    visibleRouteStops.push({station,x,y});
+  }
   const labels=byId("labels").checked;
   const boxes=[];
   for(const p of [...points].sort((a,b)=>(a.in?1:0)-(b.in?1:0))) {
@@ -440,16 +641,18 @@ function draw() {
     visiblePoints.push({p,x,y});
   }
   ctx.textAlign="left";ctx.font='12px "Microsoft JhengHei",sans-serif';
-  const ranked=[...visiblePoints].sort((a,b)=>(b.p.out+b.p.in)-(a.p.out+a.p.in));
+  const hubPoint=p=>region && railStationIds.has(p.id);
+  const ranked=[...visiblePoints].sort((a,b)=>Number(Boolean(hubPoint(b.p)))-Number(Boolean(hubPoint(a.p))) ||
+    (b.p.out+b.p.in)-(a.p.out+a.p.in));
   for(const {p,x,y} of ranked) {
-    if(!(selected?.id===p.id||selected?.ids?.has(p.id)||labels||p.out>1300||p.in>2700)) continue;
+    if(!(hubPoint(p)||selected?.id===p.id||selected?.ids?.has(p.id)||labels||p.out>1300||p.in>2700)) continue;
     const w=ctx.measureText(p.name).width, box=[x+7,y-15,x+w+13,y+1];
     if(box[2]>view.w||box[1]<0||(!labels&&boxes.some(b=>b[0]<box[2]&&b[2]>box[0]&&b[1]<box[3]&&b[3]>box[1]))) continue;
     boxes.push(box);ctx.lineWidth=3;ctx.strokeStyle="#11191c";ctx.fillStyle=p.in?"#ffe7aa":"#d5f1e6";
     ctx.strokeText(p.name,x+9,y-3);ctx.fillText(p.name,x+9,y-3);
   }
   overview();
-  byId("north").style.transform=`rotate(${-view.a}rad)`;
+  byId("north-arrow").style.transform=`rotate(${-view.a}rad)`;
   byId("load-status").hidden=true;
 }
 
@@ -467,6 +670,12 @@ function find(x,y) {
   }
   if(hit) return hit;
   best=5;
+  for(const {station,x:px,y:py} of visibleRouteStops){
+    const gap=Math.hypot(x-px,y-py);
+    if(gap<best){best=gap;hit=station;}
+  }
+  if(hit) return hit;
+  best=5;
   for(const {edge,path} of visibleLines){
     for(let i=1;i<path.length;i++){
       const gap=segmentDistance(x,y,path[i-1],path[i]);
@@ -477,6 +686,11 @@ function find(x,y) {
 }
 
 function description(obj) {
+  if(obj.routeStopId){
+    const routes=[...new Set(stopPatterns.filter(pattern=>pattern.stops.some(([,id])=>id===obj.routeStopId))
+      .map(pattern=>pattern.route))];
+    return [obj.name, "沿途站牌 · "+routes.join("、")];
+  }
   if(obj.field){
     return [obj.name, (obj.side==="out"?"上車 ":"下車 ")+format.format(obj.total)+" 人次"+
       " · "+format.format(obj.members.length)+" 個站位"];
@@ -507,7 +721,7 @@ function selectMapHit(hit) {
   select(hit);
   if(!edge) return;
   const routeControl=byId("route");
-  const route=edge.r===routeReforms.five.before ? "former-five" : edge.r;
+  const route={"舊2":"102","舊3":"103",[routeReforms.five.before]:"former-five"}[edge.r] || edge.r;
   if(routeControl.value!==route && Array.from(routeControl.options).some(option=>option.value===route)){
     routeControl.value=route;
     resetData(false,true);
@@ -528,12 +742,23 @@ function setCamera(angle, pitch) {
   invalidate(true);
 }
 
+function setPointerRotation(anchor) {
+  rotationAnchor=anchor;
+  canvas.classList.toggle("rotating",Boolean(anchor));
+  byId("camera-status").hidden=!anchor;
+  byId("view-name").hidden=Boolean(anchor);
+  if(anchor) byId("tip").hidden=true;
+}
+
 canvas.addEventListener("pointerdown",e=>{
   if(drag || e.button>2) return;
+  const wasRotating=Boolean(rotationAnchor);
+  if(wasRotating) setPointerRotation(null);
+  if(wasRotating && e.button===0 && !e.shiftKey){e.preventDefault();return;}
   const rotate=e.shiftKey || e.button===1 || e.button===2;
   if(rotate) e.preventDefault();
   canvas.focus({preventScroll:true});
-  drag={x:e.clientX,y:e.clientY,distance:0,rotate};
+  drag={x:e.clientX,y:e.clientY,distance:0,rotate,button:e.button,wasRotating};
   canvas.setPointerCapture(e.pointerId);byId("tip").hidden=true;
 });
 canvas.addEventListener("pointermove",e=>{
@@ -541,6 +766,12 @@ canvas.addEventListener("pointermove",e=>{
     const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
     drag.distance+=Math.hypot(dx,dy);drag.x=e.clientX;drag.y=e.clientY;
     if(drag.rotate){setCamera(view.a+dx*.006,view.pitch-dy*.006);}else pan(dx,dy);
+    return;
+  }
+  if(rotationAnchor && !e.buttons){
+    const [x,y]=rotationAnchor;
+    rotationAnchor=[e.clientX,e.clientY];
+    setCamera(view.a+(e.clientX-x)*.006,view.pitch-(e.clientY-y)*.006);
     return;
   }
   const hit=find(e.offsetX,e.offsetY), tip=byId("tip");
@@ -551,11 +782,32 @@ canvas.addEventListener("pointermove",e=>{
     tip.style.top=Math.max(10,Math.min(e.offsetY+13,view.h-91))+"px";
   }
 });
-canvas.addEventListener("pointerup",e=>{if(drag&&!drag.rotate&&drag.distance<5) selectMapHit(find(e.offsetX,e.offsetY));drag=null;});
+canvas.addEventListener("pointerup",e=>{
+  const ended=drag;
+  drag=null;
+  if(!ended) return;
+  if(ended.button===2){
+    secondaryReleaseTime=e.timeStamp;
+    if(ended.distance<5 && !ended.wasRotating) setPointerRotation([e.clientX,e.clientY]);
+  }else if(!ended.rotate && ended.distance<5) selectMapHit(find(e.offsetX,e.offsetY));
+});
 canvas.addEventListener("pointercancel",()=>{drag=null;});
 canvas.addEventListener("lostpointercapture",()=>{drag=null;});
+canvas.addEventListener("pointerenter",e=>{
+  if(rotationAnchor) rotationAnchor=[e.clientX,e.clientY];
+});
 canvas.addEventListener("pointerleave",()=>{byId("tip").hidden=true;});
-canvas.addEventListener("contextmenu",e=>e.preventDefault());
+canvas.addEventListener("blur",()=>{
+  if(rotationAnchor) setPointerRotation(null);
+});
+canvas.addEventListener("contextmenu",e=>{
+  e.preventDefault();
+  // Some touchpads report only a context menu. A normal secondary click may
+  // fire the same event before or after pointerup, so handle that click once.
+  if(drag || e.timeStamp-secondaryReleaseTime<350) return;
+  canvas.focus({preventScroll:true});
+  setPointerRotation(rotationAnchor ? null : [e.clientX,e.clientY]);
+});
 canvas.addEventListener("auxclick",e=>{if(e.button===1)e.preventDefault();});
 canvas.addEventListener("wheel",e=>{
   e.preventDefault();
@@ -565,32 +817,50 @@ canvas.addEventListener("wheel",e=>{
   pan((e.offsetX-view.w*.5)*ratio,(e.offsetY-view.h*.53)*ratio);
 },{passive:false});
 canvas.addEventListener("keydown",e=>{
+  if(e.key==="Escape" && rotationAnchor){e.preventDefault();setPointerRotation(null);return;}
   const deltas={ArrowLeft:[32,0],ArrowRight:[-32,0],ArrowUp:[0,32],ArrowDown:[0,-32]};
   if(deltas[e.key]){e.preventDefault();pan(...deltas[e.key]);}
   if(e.key==="+"||e.key==="-"||e.key==="="){view.scale=Math.max(.008,Math.min(1.1,view.scale*(e.key==="-"?.8:1.25)));invalidate(true);}
 });
+function enableWheelSelection(control) {
+  const threshold=40;
+  let accumulated=0, previousWheel=0;
+  control.addEventListener("wheel",e=>{
+    if(e.ctrlKey || !e.deltaY || control.options.length<2) return;
+    e.preventDefault();
+    const now=performance.now();
+    const step=Math.sign(e.deltaY);
+    if(now-previousWheel>180 || Math.sign(accumulated)!==step) accumulated=0;
+    previousWheel=now;
+    accumulated+=e.deltaMode===0 ? e.deltaY : step*threshold;
+    if(Math.abs(accumulated)<threshold) return;
+    accumulated=0;
+    const index=Math.max(1,Math.min(control.options.length-1,control.selectedIndex+step));
+    if(index!==control.selectedIndex){
+      control.selectedIndex=index;
+      control.dispatchEvent(new Event("change",{bubbles:true}));
+    }
+  },{passive:false});
+}
+
 const monthSelect=byId("month");
 monthSelect.title="滾輪只切換月份。若要查看全年，請點開清單選擇。";
 monthSelect.addEventListener("change",()=>resetData(true,true));
-let monthWheelDelta=0, lastMonthWheel=0;
-monthSelect.addEventListener("wheel",e=>{
-  if(e.ctrlKey || !e.deltaY) return;
-  e.preventDefault();
-  const now=performance.now();
-  const step=Math.sign(e.deltaY);
-  if(now-lastMonthWheel>180 || Math.sign(monthWheelDelta)!==step) monthWheelDelta=0;
-  lastMonthWheel=now;
-  monthWheelDelta+=e.deltaMode===0 ? e.deltaY : step*40;
-  if(Math.abs(monthWheelDelta)<40) return;
-  monthWheelDelta=0;
-  if(monthSelect.options.length<2) return;
-  const index=Math.max(1,Math.min(monthSelect.options.length-1,monthSelect.selectedIndex+step));
-  if(index!==monthSelect.selectedIndex){
-    monthSelect.selectedIndex=index;
-    monthSelect.dispatchEvent(new Event("change",{bubbles:true}));
-  }
-},{passive:false});
-byId("route").addEventListener("change",()=>resetData(false));
+enableWheelSelection(monthSelect);
+const routeSelect=byId("route");
+routeSelect.title="停在這裡滾動可切換路線。若要查看全部路線，請點開清單選擇。";
+routeSelect.addEventListener("change",()=>resetData(false));
+enableWheelSelection(routeSelect);
+byId("route-stop-pattern").addEventListener("change",renderRouteStopList);
+byId("route-stop-list").addEventListener("click",e=>{
+  const station=routeStopPoints.get(e.target.closest("button")?.dataset.stopId);
+  if(!station) return;
+  [view.x,view.y]=station.p;
+  view.scale=Math.max(view.scale,.15);
+  byId("view-name").textContent="沿途站牌｜"+station.name;
+  select(station);
+  invalidate(true);
+});
 byId("clear-selection").addEventListener("click",()=>{
   for(const id of ["route","stop","destination"]) byId(id).value="";
   select(null);
@@ -640,13 +910,37 @@ for(const field of ["stop","destination"]){
   });
 }
 byId("top-view").addEventListener("click",()=>setCamera(0,0));
+byId("north").addEventListener("click",()=>setCamera(0,view.pitch));
 byId("heatmap-open").addEventListener("click",()=>{
   renderHeatmap();
   byId("heatmap").showModal();
 });
 byId("labels").addEventListener("change",()=>invalidate());
-referencePoints=Object.values(data.nodes);
+for(const button of byId("region-labels").children)
+  button.addEventListener("click",()=>setRegion(Number(button.dataset.region),true));
+const railDirectionButtons=byId("rail-directions").children;
+function refreshDirectionButtons() {
+  byId("rail-directions").hidden=region===1;
+  if(region===1) return;
+  for(const button of railDirectionButtons){
+    button.setAttribute("aria-pressed",button.dataset.direction===directionsByRegion[region]);
+    button.title=tripScope(button.dataset.direction);
+  }
+}
+for(const button of railDirectionButtons){
+  button.addEventListener("click",()=>{
+    const direction=button.dataset.direction;
+    if(region===1 || direction===directionsByRegion[region]) return;
+    directionsByRegion[region]=direction;
+    refreshDirectionButtons();
+    resetData(true,true);
+  });
+}
+const regionFromUrl=()=>Math.max(0,regionHashes.indexOf(location.hash));
+window.addEventListener("hashchange",()=>setRegion(regionFromUrl()));
+referencePoints=[...new Set(baseLinks.flatMap(e=>[e.a,e.b]))].map(id=>data.nodes[id]);
 byId("month").append(...(data.months || []).map(month=>option(month,month.replace("-", " 年 ")+" 月")));
 byId("osm-credit").hidden=!data.osm;
 resetData(true);
+setRegion(regionFromUrl());
 new ResizeObserver(resize).observe(map);
