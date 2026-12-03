@@ -8,7 +8,7 @@ const routeCanvas = document.createElement("canvas"), routeContext = routeCanvas
 const groundPaths = new WeakMap();
 const map = byId("stage"), format = new Intl.NumberFormat("zh-TW");
 const palette = [[0,[52,205,232]],[800,[112,230,181]],[3000,[247,221,116]],[9000,[249,151,70]]];
-const maximumPitch = 1.22;
+const maximumPitch = 1.45; // A near-horizontal view still needs an invertible ground projection.
 const view = {x:-385, y:-45, scale:0, a:0, pitch:0, w:0, h:0, pixel:1};
 const routeReforms = {
   three:{month:"2026-03", before:"舊3", after:["103"], label:"舊 3 → 103（3/25）"},
@@ -803,16 +803,16 @@ function setCamera(angle, pitch) {
   invalidate(true);
 }
 
-function transformAt(before, after, ratio=1, turn=0, tilt=0) {
+function transformAt(point, ratio=1, turn=0) {
   if(!view.scale) return;
-  const u=(before.x-view.w*.5)/view.scale;
-  const v=-(before.y-view.h*.53)/(view.scale*Math.cos(view.pitch));
+  const u=(point.x-view.w*.5)/view.scale;
+  const v=-(point.y-view.h*.53)/(view.scale*Math.cos(view.pitch));
   const c=Math.cos(view.a),s=Math.sin(view.a);
   const anchor=[view.x+u*c+v*s,view.y-u*s+v*c];
   view.scale=Math.max(.008,Math.min(1.1,view.scale*ratio));
-  setCamera(view.a+turn,view.pitch+tilt);
+  setCamera(view.a+turn,view.pitch);
   const [x,y]=projected(anchor);
-  pan(after.x-x,after.y-y);
+  pan(point.x-x,point.y-y);
 }
 
 function touchPoint(event) {
@@ -823,10 +823,23 @@ function touchPoint(event) {
 function touchPair() {
   const [first,second]=touchContacts.values();
   const dx=second.x-first.x,dy=second.y-first.y;
-  return {x:(first.x+second.x)/2,y:(first.y+second.y)/2,span:Math.hypot(dx,dy),angle:Math.atan2(dy,dx)};
+  return {x:(first.x+second.x)/2,y:(first.y+second.y)/2,span:Math.hypot(dx,dy),angle:Math.atan2(dy,dx),
+    firstY:first.y,secondY:second.y};
 }
 
 function angleDelta(a,b) { return Math.atan2(Math.sin(a-b),Math.cos(a-b)); }
+
+function classifyTouchPair(initial, current) {
+  const radial=Math.abs(current.span-initial.span);
+  const tangential=Math.min(initial.span,current.span)*Math.abs(angleDelta(current.angle,initial.angle));
+  const firstRise=current.firstY-initial.firstY, secondRise=current.secondY-initial.secondY;
+  const parallel=firstRise*secondRise>0 && Math.abs(current.y-initial.y)>1.25*Math.abs(current.x-initial.x) ?
+    2*Math.min(Math.abs(firstRise),Math.abs(secondRise)) : 0;
+  if(parallel>=16 && parallel>1.25*Math.max(radial,tangential)) return "tilt";
+  if(radial>=9 && radial>1.25*Math.max(tangential,parallel)) return "zoom";
+  if(tangential>=9 && tangential>1.25*Math.max(radial,parallel)) return "rotate";
+  return null;
+}
 
 function moveTouchPair() {
   touchFrame=null;
@@ -835,21 +848,16 @@ function moveTouchPair() {
   const initial=touchGesture.initial;
   if(current.span<12) return;
   if(initial.span<12){touchGesture.initial=touchGesture.previous=current;return;}
-  if(!touchGesture.mode){
-    const x=Math.abs(current.x-initial.x),y=Math.abs(current.y-initial.y);
-    if(Math.abs(Math.log(current.span/initial.span))>.055 || Math.abs(angleDelta(current.angle,initial.angle))>.09){
-      touchGesture.mode="transform";
-    }else if(y>=10 && y>x*1.25){
-      touchGesture.mode="tilt";
-    }else if(x>=12){
-      touchGesture.mode="transform";
-    }else return;
-  }
+  // Keep this mode until a finger lifts, so small changes in direction never mix controls.
+  touchGesture.mode ||= classifyTouchPair(initial,current);
+  if(!touchGesture.mode) return;
   const previous=touchGesture.previous;
   if(touchGesture.mode==="tilt"){
     setCamera(view.a,view.pitch-(current.y-previous.y)*.008);
+  }else if(touchGesture.mode==="zoom"){
+    transformAt(initial,current.span/previous.span);
   }else{
-    transformAt(previous,current,current.span/previous.span,angleDelta(current.angle,previous.angle));
+    transformAt(initial,1,angleDelta(current.angle,previous.angle));
   }
   touchGesture.previous=current;
 }
@@ -974,7 +982,7 @@ canvas.addEventListener("auxclick",e=>{if(e.button===1)e.preventDefault();});
 canvas.addEventListener("wheel",e=>{
   e.preventDefault();
   const point={x:e.offsetX,y:e.offsetY};
-  transformAt(point,point,Math.exp(-e.deltaY*.001));
+  transformAt(point,Math.exp(-e.deltaY*.001));
 },{passive:false});
 canvas.addEventListener("keydown",e=>{
   if(e.key==="Escape" && rotationAnchor){e.preventDefault();setPointerRotation(null);return;}
@@ -1094,7 +1102,7 @@ byId("mobile-tilt").addEventListener("click",()=>{
 for(const [id,ratio] of [["mobile-zoom-in",1.25],["mobile-zoom-out",.8]]){
   byId(id).addEventListener("click",()=>{
     const center={x:view.w*.5,y:view.h*.53};
-    transformAt(center,center,ratio);
+    transformAt(center,ratio);
   });
 }
 byId("north").addEventListener("click",()=>setCamera(0,view.pitch));
