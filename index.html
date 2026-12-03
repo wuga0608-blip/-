@@ -137,7 +137,7 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
    <button id="lower-flow" type="button" hidden></button>
    <div class="row"><button id="top-view" type="button">正上方俯視</button><button id="tilted-view" type="button">3D 傾角</button></div>
    <details class="panel-details"><summary>操作說明</summary>
-    <p id="camera-help" class="definition">手機上單指拖曳可平移，雙指開合可縮放、轉動可旋轉，雙指並排上下拖可調傾角。電腦可按住 Shift、滑鼠右鍵或滾輪鍵拖曳，也可在觸控板上用兩指點一下再移動游標，按 Esc 結束。</p>
+    <p id="camera-help" class="definition">手機上單指拖曳可平移，雙指開合與轉動可同時縮放和旋轉，雙指並排向上滑接近平視、向下滑回俯視。電腦可按住 Shift、滑鼠右鍵或滾輪鍵拖曳，也可在觸控板上用兩指點一下再移動游標，按 Esc 結束。</p>
    </details>
    <label class="chk"><input type="checkbox" id="labels">顯示所有上車站名</label>
   </section>
@@ -164,5 +164,5 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
  <div id="heat-legend" class="heat-legend"></div>
 </dialog>
 <script defer src="station-data.js?v=base-boardings"></script>
-<script defer src="map.js?v=separate-touch-gestures"></script>
+<script defer src="map.js?v=combined-touch-gestures"></script>
 </html>

@@ -829,16 +829,15 @@ function touchPair() {
 
 function angleDelta(a,b) { return Math.atan2(Math.sin(a-b),Math.cos(a-b)); }
 
-function classifyTouchPair(initial, current) {
+function touchPairIntent(initial, current) {
   const radial=Math.abs(current.span-initial.span);
-  const tangential=Math.min(initial.span,current.span)*Math.abs(angleDelta(current.angle,initial.angle));
+  const turn=Math.abs(angleDelta(current.angle,initial.angle));
+  const tangential=Math.min(initial.span,current.span)*turn;
   const firstRise=current.firstY-initial.firstY, secondRise=current.secondY-initial.secondY;
   const parallel=firstRise*secondRise>0 && Math.abs(current.y-initial.y)>1.25*Math.abs(current.x-initial.x) ?
     2*Math.min(Math.abs(firstRise),Math.abs(secondRise)) : 0;
-  if(parallel>=16 && parallel>1.25*Math.max(radial,tangential)) return "tilt";
-  if(radial>=9 && radial>1.25*Math.max(tangential,parallel)) return "zoom";
-  if(tangential>=9 && tangential>1.25*Math.max(radial,parallel)) return "rotate";
-  return null;
+  return {tilt:parallel>=16 && parallel>1.25*Math.max(radial,tangential),
+    zoom:radial>=Math.max(9,initial.span*.06),rotate:turn>=.16 && tangential>=9};
 }
 
 function moveTouchPair() {
@@ -848,16 +847,20 @@ function moveTouchPair() {
   const initial=touchGesture.initial;
   if(current.span<12) return;
   if(initial.span<12){touchGesture.initial=touchGesture.previous=current;return;}
-  // Keep this mode until a finger lifts, so small changes in direction never mix controls.
-  touchGesture.mode ||= classifyTouchPair(initial,current);
+  const intent=touchPairIntent(initial,current);
+  // Tilt moves independently. Zoom and rotation each cross their own movement threshold.
+  touchGesture.mode ||= intent.tilt ? "tilt" : (intent.zoom || intent.rotate) ? "transform" : null;
   if(!touchGesture.mode) return;
   const previous=touchGesture.previous;
   if(touchGesture.mode==="tilt"){
     setCamera(view.a,view.pitch-(current.y-previous.y)*.008);
-  }else if(touchGesture.mode==="zoom"){
-    transformAt(initial,current.span/previous.span);
   }else{
-    transformAt(initial,1,angleDelta(current.angle,previous.angle));
+    const ratio=touchGesture.zooming ? current.span/previous.span : intent.zoom ? current.span/initial.span : 1;
+    const reference=touchGesture.rotating ? previous : initial;
+    const turn=(touchGesture.rotating || intent.rotate) ? angleDelta(reference.angle,current.angle) : 0;
+    touchGesture.zooming ||= intent.zoom;
+    touchGesture.rotating ||= intent.rotate;
+    transformAt(initial,ratio,turn);
   }
   touchGesture.previous=current;
 }
@@ -873,7 +876,7 @@ function startCanvasTouch(event) {
   if(touchContacts.size===1){touchTap=point;return;}
   touchTap=null;
   const pair=touchPair();
-  touchGesture={initial:pair,previous:pair,mode:null};
+  touchGesture={initial:pair,previous:pair,mode:null,zooming:false,rotating:false};
 }
 
 function moveCanvasTouch(event) {
