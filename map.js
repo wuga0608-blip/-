@@ -41,6 +41,7 @@ const stationGroups = {stop:new Map(),destination:new Map()};
 const stationFields={stop:{side:"out",prompt:"選擇上車站"},destination:{side:"in",prompt:"選擇下車站"}};
 let drag = null, lastFrame = null, baseDirty = true;
 const reducedMotion=matchMedia("(prefers-reduced-motion: reduce)");
+const compactMap=matchMedia("(max-width: 768px), (pointer: coarse) and (max-height: 500px)");
 let cameraMotion=null;
 let pinchZoom=null;
 const zoomInertiaDuration=420, zoomInertiaDecay=135;
@@ -669,17 +670,22 @@ function draw(time) {
   }
   const labels=byId("labels").checked;
   const boxes=[];
+  const compact=compactMap.matches;
+  const mobileArrivalRadius=1.2+2*Math.min(1,view.scale/.16);
   for(const p of [...points].sort((a,b)=>(a.in?1:0)-(b.in?1:0))) {
     const [x,y]=projected(p.p);
     const active=selected?.id===p.id || selected?.edge?.a===p.id || selected?.edge?.b===p.id ||
       selected?.ids?.has(p.id) || selected?.heatPair?.ids.has(p.id);
     if(x<0||x>view.w||y<0||y>view.h) continue;
-    const radius=p.in?4.1:2.45;
-    ctx.beginPath();ctx.arc(x,y,active?radius+2:radius,0,Math.PI*2);
-    ctx.fillStyle=p.in?"#ffda83":"#59dccc";ctx.strokeStyle="#101c1d";ctx.lineWidth=1;
+    const compactArrival=compact && p.in;
+    const radius=p.in ? (compactArrival ? mobileArrivalRadius : 4.1) : 2.45;
+    const markerRadius=active ? Math.max(4.1,radius+2) : radius;
+    ctx.beginPath();ctx.arc(x,y,markerRadius,0,Math.PI*2);
+    ctx.fillStyle=p.in?"#ffda83":"#59dccc";ctx.strokeStyle="#101c1d";ctx.lineWidth=compactArrival ? .7 : 1;
     ctx.fill();ctx.stroke();
     if(p.method!=="站牌代碼"){
-      ctx.setLineDash([2,2]);ctx.strokeStyle="#dbefef";ctx.beginPath();ctx.arc(x,y,radius+2,0,Math.PI*2);ctx.stroke();ctx.setLineDash([]);
+      const ringRadius=compactArrival ? markerRadius+.8 : radius+2;
+      ctx.setLineDash([2,2]);ctx.strokeStyle="#dbefef";ctx.beginPath();ctx.arc(x,y,ringRadius,0,Math.PI*2);ctx.stroke();ctx.setLineDash([]);
     }
     visiblePoints.push({p,x,y});
   }
@@ -1176,13 +1182,14 @@ byId("route-stop-list").addEventListener("click",e=>{
   select(station);
   invalidate(true);
 });
-byId("clear-selection").addEventListener("click",()=>{
+function clearSelection() {
   for(const id of ["route","stop","destination"]) byId(id).value="";
   monthSelect.value="";
   byId("station-search").value="";
   select(null);
   resetData(true,true);
-});
+}
+for(const id of ["clear-selection","mobile-clear-selection"]) byId(id).addEventListener("click",clearSelection);
 byId("min-flow").addEventListener("input",updateFlowThreshold);
 const flowSlider=byId("min-flow"), flowButton=byId("flow-value"), flowInput=byId("flow-input");
 function nextFlowPreset(current) {

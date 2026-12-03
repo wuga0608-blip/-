@@ -37,7 +37,7 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
 .heat-grid td{border-radius:4px;white-space:nowrap}.heat-grid .heat-total{text-align:right;font-weight:bold;color:#c3f1de}.heat-grid tfoot th,.heat-grid tfoot td{border-top:1px solid var(--line)}
 .heat-legend{display:flex;flex-wrap:wrap;gap:5px 12px;color:var(--muted);font-size:.8rem}.heat-key::before{content:"";display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:5px;background:var(--swatch)}
 @media(max-width:540px){.heat-grid th:first-child{min-width:94px;max-width:104px;overflow-wrap:anywhere}.heat-head h2{font-size:1.12rem}}
-.mobile-map-tools,.mobile-flow-toggle,.mobile-panel-toggle{display:none}
+.mobile-map-tools,.mobile-filter-tools,.mobile-month-display,.mobile-panel-toggle{display:none}
 @media(max-width:768px), (pointer:coarse) and (max-height:500px){
  .frame{--dock-height:calc(54px + env(safe-area-inset-bottom));height:100dvh;min-height:0;overscroll-behavior:none}
  .stage{inset:0 0 var(--dock-height);overflow:hidden}
@@ -50,10 +50,13 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
  .mobile-orientation-tools{display:flex;flex-direction:column;gap:5px}
  .mobile-map-tools button{pointer-events:auto;width:44px;height:44px;padding:0;background:#131e22f5;font-weight:bold;touch-action:manipulation}
  .mobile-map-tools button[aria-pressed="true"]{color:#b7f4da;background:#29443f}
- .mobile-flow-toggle{position:absolute;z-index:3;left:max(10px,env(safe-area-inset-left));bottom:42px;display:grid;justify-items:center;align-content:center;width:48px;height:44px;padding:0;background:#131e22f5;color:#b7f4da;font-weight:bold;font-variant-numeric:tabular-nums;line-height:1.15;touch-action:manipulation}
+ .mobile-filter-tools{position:absolute;z-index:3;left:max(10px,env(safe-area-inset-left));bottom:42px;display:flex;flex-direction:column;gap:5px;pointer-events:none}
+ .mobile-filter-tools button{pointer-events:auto;width:48px;height:44px;padding:0;background:#131e22f5;color:#b7f4da;font-weight:bold;font-variant-numeric:tabular-nums;line-height:1.15;touch-action:manipulation}
+ .mobile-flow-toggle{display:grid;justify-items:center;align-content:center}
  .mobile-flow-toggle small{font-weight:normal;font-size:.68rem;color:#b5cbc8}
  .mobile-month-control{width:44px;display:grid;justify-items:center;gap:2px;padding:4px 0;border:1px solid #3d5552;border-radius:6px;background:#131e22f5;color:#b7f4da;font-size:.67rem;font-variant-numeric:tabular-nums;line-height:1.25}
- #mobile-month-slider{pointer-events:auto;writing-mode:vertical-lr;direction:rtl;width:34px;height:clamp(62px,13dvh,112px);margin:0;touch-action:none;cursor:ns-resize}
+ #mobile-month-slider{pointer-events:auto;writing-mode:vertical-lr;direction:rtl;width:34px;height:clamp(124px,26dvh,224px);max-height:calc(100dvh - 205px - env(safe-area-inset-bottom));margin:0;touch-action:none;cursor:ns-resize}
+ .mobile-month-display{display:block;margin-bottom:4px;text-align:center;color:#b7f4da;font-size:1rem;font-weight:bold;font-variant-numeric:tabular-nums}
  .panel{z-index:4;inset:auto 0 0;width:auto;height:var(--dock-height);padding:0 max(12px,env(safe-area-inset-right)) env(safe-area-inset-bottom) max(12px,env(safe-area-inset-left));border:1px solid var(--line);border-bottom:0;border-radius:15px 15px 0 0;overflow:hidden;display:flex;flex-direction:column}
  .frame.panel-open .panel{height:min(72dvh,590px);box-shadow:0 -10px 32px #0007}
  .mobile-panel-toggle{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:7px;min-height:53px;width:100%;padding:13px 3px 3px;border:0;background:transparent;text-align:left;touch-action:none;position:relative;flex:none}
@@ -68,8 +71,8 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
  #heatmap{max-height:min(89dvh,calc(100dvh - 20px));padding:13px}#heatmap[open]{display:flex;flex-direction:column}
  .heat-head,.heat-note,.heat-legend{flex:none}.heat-scroll{min-height:0}.heat-grid{font-size:.84rem}.heat-cell-action{min-height:27px}
 }
-@media(pointer:coarse) and (orientation:landscape) and (max-height:500px){.region-control{top:max(8px,env(safe-area-inset-top))}#view-name,#camera-status{max-width:max(72px,calc(50% - 184px))}.mobile-map-tools{flex-direction:row;align-items:flex-end;bottom:26px}.mobile-flow-toggle{bottom:26px}}
-@media(max-width:480px) and (max-height:620px){.mobile-map-tools{flex-direction:row;align-items:flex-end}#mobile-month-slider{height:66px}}
+@media(pointer:coarse) and (orientation:landscape) and (max-height:500px){.region-control{top:max(8px,env(safe-area-inset-top))}#view-name,#camera-status{max-width:max(72px,calc(50% - 184px))}.mobile-map-tools{flex-direction:row;align-items:flex-end;bottom:26px}.mobile-filter-tools{bottom:26px}}
+@media(max-width:480px) and (max-height:620px){.mobile-map-tools{flex-direction:row;align-items:flex-end}#mobile-month-slider{height:132px}}
 </style>
 <main class="frame">
  <div class="stage" id="stage">
@@ -89,12 +92,14 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
     <button type="button" data-direction="in" aria-pressed="true">下車</button>
    </div>
   </div>
-  <button type="button" class="mobile-flow-toggle" id="mobile-flow-toggle" aria-label="連線最低人次 50，點按切換至 150 人次"><span id="mobile-flow-value">50</span><small>人次</small></button>
+  <div class="mobile-filter-tools" role="group" aria-label="快速篩選">
+   <button type="button" id="mobile-clear-selection" aria-label="清除選取">清除<br>選取</button>
+   <button type="button" class="mobile-flow-toggle" id="mobile-flow-toggle" aria-label="連線最低人次 50，點按切換至 150 人次"><span id="mobile-flow-value">50</span><small>人次</small></button>
+  </div>
   <div class="mobile-map-tools" role="group" aria-label="地圖月份、視角與縮放">
    <div class="mobile-orientation-tools">
     <div class="mobile-month-control">
      <span aria-hidden="true">月份</span><input id="mobile-month-slider" type="range" min="0" max="0" value="0" step="1" aria-label="統計月份" aria-valuetext="全年">
-     <span id="mobile-month-label" aria-hidden="true">全年</span>
     </div>
     <button type="button" id="mobile-top-view" aria-label="正上方俯視" title="正上方俯視">正</button>
     <button type="button" id="mobile-tilt" aria-pressed="false" title="切換 3D 傾角">3D</button>
@@ -102,7 +107,7 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
    <button type="button" id="mobile-zoom-in" aria-label="放大地圖">＋</button>
    <button type="button" id="mobile-zoom-out" aria-label="縮小地圖">−</button>
   </div>
-  <div class="footer"><span id="osm-credit" hidden><a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a>　© <a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a>　© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>　·　</span><span>計畫區：南臺南交通門戶專案　·　TWD97 / TM2 121</span></div>
+  <div class="footer"><span id="mobile-month-label" class="mobile-month-display" aria-hidden="true">全年</span><span id="osm-credit" hidden><a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a>　© <a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a>　© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>　·　</span><span>計畫區：南臺南交通門戶專案　·　TWD97 / TM2 121</span></div>
   <div id="tip" class="tip" hidden></div>
  </div>
  <aside class="panel">
@@ -178,5 +183,5 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
  <div id="heat-legend" class="heat-legend"></div>
 </dialog>
 <script defer src="station-data.js?v=base-boardings"></script>
-<script defer src="map.js?v=mobile-flow-toggle"></script>
+<script defer src="map.js?v=small-mobile-arrivals"></script>
 </html>
