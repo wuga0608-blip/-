@@ -40,7 +40,9 @@ const stationGroups = {stop:new Map(),destination:new Map()};
 const stationFields={stop:{side:"out",prompt:"選擇上車站"},destination:{side:"in",prompt:"選擇下車站"}};
 let drag = null, lastFrame = null, baseDirty = true;
 const reducedMotion=matchMedia("(prefers-reduced-motion: reduce)");
-let mobileMotion=null;
+let cameraMotion=null;
+let pinchZoom=null;
+const zoomInertiaDuration=420, zoomInertiaDecay=135;
 let rotationAnchor=null, secondaryReleaseTime=-Infinity;
 const touchContacts=new Map();
 const touchLineRadius=14;
@@ -244,7 +246,7 @@ function updateRailScope(month, monthIndex, route) {
 
 function setRegionCamera() {
   if(!view.w || !view.h) return;
-  mobileMotion=null;
+  cancelCameraMotion();
   const [railX,railY]=data.railCenter||[0,0];
   const cameras=[[-385,-45,20500,13200,"計畫區近看"],
     [railX*.6,railY*.6,20500,13200,"兩區總覽"],
@@ -347,6 +349,7 @@ function updateRouteStops(routes, month) {
 }
 
 function resetData(rebuildRoutes, preserveView=false) {
+  cancelCameraMotion();
   const previousSelection = preserveView ? selected : null;
   const direction=directionsByRegion[region];
   const regionalRecords = regionLinks[region] || (regionLinks[region]=combinedLinks());
@@ -464,7 +467,7 @@ function fit() {
 }
 
 function fitPoints(fitted, label) {
-  mobileMotion=null;
+  cancelCameraMotion();
   const xs = fitted.map(p=>p.p[0]), ys = fitted.map(p=>p.p[1]);
   view.x = (Math.min(...xs)+Math.max(...xs))/2;
   view.y = (Math.min(...ys)+Math.max(...ys))/2;
@@ -479,7 +482,7 @@ function fitPoints(fitted, label) {
 
 function resize() {
   const r = map.getBoundingClientRect();
-  if(view.w!==r.width || view.h!==r.height) mobileMotion=null;
+  if(view.w!==r.width || view.h!==r.height) cancelCameraMotion();
   view.w=r.width; view.h=r.height; view.pixel=Math.min(window.devicePixelRatio||1,2);
   if(!view.scale && view.w && view.h) setRegionCamera();
   canvas.width=base.width=Math.round(r.width*view.pixel);
@@ -631,7 +634,7 @@ function drawRouteShapes(){
 
 function draw(time) {
   lastFrame=null;
-  if(mobileMotion){advanceMobileMotion(time);baseDirty=true;}
+  if(cameraMotion){advanceCameraMotion(time);baseDirty=true;}
   if(baseDirty){drawBase();baseDirty=false;}
   ctx.drawImage(base,0,0,view.w,view.h);
   ctx.lineCap="round"; ctx.lineJoin="round";
@@ -698,7 +701,7 @@ function draw(time) {
     mobileTilt.title=tilted ? "切換俯視" : "切換 3D 傾角";
   }
   byId("load-status").hidden=true;
-  if(mobileMotion) invalidate(true);
+  if(cameraMotion) invalidate(true);
 }
 
 function segmentDistance(x,y,a,b) {
@@ -806,13 +809,13 @@ function translateView(dx,dy) {
 }
 
 function pan(dx,dy) {
-  mobileMotion=null;
+  cancelCameraMotion();
   translateView(dx,dy);
   invalidate(true);
 }
 
 function setCamera(angle, pitch) {
-  mobileMotion=null;
+  cancelCameraMotion();
   view.a=angle;
   view.pitch=Math.max(0,Math.min(maximumPitch,pitch));
   invalidate(true);
@@ -837,26 +840,75 @@ function transformAt(point, ratio=1, turn=0) {
   invalidate(true);
 }
 
+function cancelCameraMotion() {
+  cameraMotion=null;
+  pinchZoom=null;
+}
+
+function finishPinchZoom() {
+  const gesture=pinchZoom;
+  if(!gesture) return;
+  pinchZoom=null;
+  const idle=performance.now()-gesture.time;
+  if(reducedMotion.matches || idle>155) return;
+  const velocity=gesture.velocity*Math.exp(-idle/110);
+  if(Math.abs(velocity)<.00022) return;
+  // Bound the residual zoom of a fast flick while preserving the speed of the input itself.
+  const capped=Math.sign(velocity)*Math.min(Math.abs(velocity),.32/zoomInertiaDecay);
+  cameraMotion={kind:"inertia",point:gesture.point,velocity:capped,start:performance.now(),elapsed:0};
+  invalidate(true);
+}
+
+function applyPinchZoom(point, ratio, turn=0) {
+  if(!view.scale) return;
+  cameraMotion=null;
+  const before=view.scale;
+  transformAt(point,ratio,turn);
+  const distance=Math.log(view.scale/before);
+  if(reducedMotion.matches || !distance){pinchZoom=null;return;}
+  const time=performance.now();
+  const age=time-(pinchZoom?.time ?? -Infinity);
+  const previous=age<=145 ? pinchZoom : null;
+  const speed=distance/(previous ? Math.max(8,age) : 32);
+  const velocity=previous && Math.sign(speed)===Math.sign(previous.velocity) ?
+    previous.velocity*.35+speed*.65 : speed;
+  pinchZoom={point,time,velocity};
+}
+
 function smoothMobileZoom(point, ratio, decay) {
   if(!view.scale || ratio===1) return;
-  if(reducedMotion.matches){mobileMotion=null;transformAt(point,ratio);return;}
-  const active=mobileMotion?.kind==="zoom" ? mobileMotion : null;
+  pinchZoom=null;
+  if(reducedMotion.matches){cameraMotion=null;transformAt(point,ratio);return;}
+  const active=cameraMotion?.kind==="zoom" ? cameraMotion : null;
   const target=boundedScale((active?.target ?? view.scale)*ratio);
-  mobileMotion={kind:"zoom",point,target,decay,last:active?.last ?? null};
+  cameraMotion={kind:"zoom",point,target,decay,last:active?.last ?? null};
   invalidate(true);
 }
 
 function smoothMobilePan(dx,dy) {
   if(!view.scale || (!dx && !dy)) return;
   if(reducedMotion.matches){pan(dx,dy);return;}
-  if(mobileMotion?.kind!=="pan") mobileMotion={kind:"pan",dx:0,dy:0,decay:23,last:null};
-  mobileMotion.dx+=dx;
-  mobileMotion.dy+=dy;
+  if(cameraMotion?.kind!=="pan"){
+    pinchZoom=null;
+    cameraMotion={kind:"pan",dx:0,dy:0,decay:23,last:null};
+  }
+  cameraMotion.dx+=dx;
+  cameraMotion.dy+=dy;
   invalidate(true);
 }
 
-function advanceMobileMotion(time) {
-  const motion=mobileMotion;
+function advanceCameraMotion(time) {
+  const motion=cameraMotion;
+  if(motion.kind==="inertia"){
+    const elapsed=Math.min(zoomInertiaDuration,Math.max(motion.elapsed,time-motion.start));
+    const distance=motion.velocity*zoomInertiaDecay*(Math.exp(-motion.elapsed/zoomInertiaDecay)-
+      Math.exp(-elapsed/zoomInertiaDecay));
+    const scale=boundedScale(view.scale*Math.exp(distance));
+    anchorTransform(motion.point,scale);
+    motion.elapsed=elapsed;
+    if(elapsed>=zoomInertiaDuration || scale===.008 || scale===1.1) cameraMotion=null;
+    return;
+  }
   const elapsed=motion.last===null ? 16 : Math.min(48,Math.max(0,time-motion.last));
   motion.last=time;
   const fraction=1-Math.exp(-elapsed/motion.decay);
@@ -864,14 +916,14 @@ function advanceMobileMotion(time) {
     const distance=Math.log(motion.target/view.scale);
     const done=Math.abs(distance*(1-fraction))<.0015;
     anchorTransform(motion.point,done ? motion.target : view.scale*Math.exp(distance*fraction));
-    if(done) mobileMotion=null;
+    if(done) cameraMotion=null;
   }else{
     const done=Math.hypot(motion.dx,motion.dy)*(1-fraction)<.15;
     const dx=motion.dx*(done ? 1 : fraction), dy=motion.dy*(done ? 1 : fraction);
     translateView(dx,dy);
     motion.dx-=dx;
     motion.dy-=dy;
-    if(done) mobileMotion=null;
+    if(done) cameraMotion=null;
   }
 }
 
@@ -920,15 +972,15 @@ function moveTouchPair() {
     const turn=(touchGesture.rotating || intent.rotate) ? angleDelta(reference.angle,current.angle) : 0;
     touchGesture.zooming ||= intent.zoom;
     touchGesture.rotating ||= intent.rotate;
-    if(turn) transformAt(initial,1,turn);
-    smoothMobileZoom(initial,ratio,36);
+    if(ratio!==1) applyPinchZoom(initial,ratio,turn);
+    else if(turn) transformAt(initial,1,turn);
   }
   touchGesture.previous=current;
 }
 
 function startCanvasTouch(event) {
   if(touchContacts.size===2) return;
-  mobileMotion=null;
+  cancelCameraMotion();
   lastCanvasTouch=performance.now();
   canvas.setPointerCapture(event.pointerId);
   if(rotationAnchor) setPointerRotation(null);
@@ -961,12 +1013,16 @@ function finishCanvasTouch(event, allowTap=false) {
   if(!touchContacts.has(event.pointerId)) return;
   lastCanvasTouch=performance.now();
   if(touchFrame!==null){cancelAnimationFrame(touchFrame);moveTouchPair();}
+  if(touchContacts.size===2){
+    if(allowTap) finishPinchZoom();
+    else pinchZoom=null;
+  }
   if(allowTap && touchTap && touchContacts.size===1){
     const point=touchPoint(event);
     if(Math.hypot(point.x-touchTap.x,point.y-touchTap.y)<6) selectMapHit(find(point.x,point.y,touchLineRadius));
   }
   touchContacts.delete(event.pointerId);
-  if(!allowTap && !touchContacts.size) mobileMotion=null;
+  if(!allowTap && !touchContacts.size) cancelCameraMotion();
   touchTap=touchGesture=null;
 }
 
@@ -981,7 +1037,7 @@ function setPointerRotation(anchor) {
 canvas.addEventListener("pointerdown",e=>{
   if(e.pointerType==="touch"){startCanvasTouch(e);return;}
   if(drag || e.button>2) return;
-  mobileMotion=null;
+  cancelCameraMotion();
   const wasRotating=Boolean(rotationAnchor);
   if(wasRotating) setPointerRotation(null);
   if(wasRotating && e.button===0 && !e.shiftKey){e.preventDefault();return;}
@@ -1048,15 +1104,17 @@ canvas.addEventListener("contextmenu",e=>{
 canvas.addEventListener("auxclick",e=>{if(e.button===1)e.preventDefault();});
 canvas.addEventListener("wheel",e=>{
   e.preventDefault();
-  mobileMotion=null;
+  if(!e.deltaY) return;
+  cancelCameraMotion();
   const point={x:e.offsetX,y:e.offsetY};
-  transformAt(point,Math.exp(-e.deltaY*.001));
+  const unit=e.deltaMode===1 ? 16 : e.deltaMode===2 ? view.h : 1;
+  transformAt(point,Math.exp(-e.deltaY*unit*.001));
 },{passive:false});
 canvas.addEventListener("keydown",e=>{
   if(e.key==="Escape" && rotationAnchor){e.preventDefault();setPointerRotation(null);return;}
   const deltas={ArrowLeft:[32,0],ArrowRight:[-32,0],ArrowUp:[0,32],ArrowDown:[0,-32]};
   if(deltas[e.key]){e.preventDefault();pan(...deltas[e.key]);}
-  if(e.key==="+"||e.key==="-"||e.key==="="){mobileMotion=null;view.scale=boundedScale(view.scale*(e.key==="-"?.8:1.25));invalidate(true);}
+  if(e.key==="+"||e.key==="-"||e.key==="="){cancelCameraMotion();view.scale=boundedScale(view.scale*(e.key==="-"?.8:1.25));invalidate(true);}
 });
 function enableWheelSelection(control) {
   const threshold=40;
@@ -1091,7 +1149,7 @@ byId("route-stop-pattern").addEventListener("change",renderRouteStopList);
 byId("route-stop-list").addEventListener("click",e=>{
   const station=routeStopPoints.get(e.target.closest("button")?.dataset.stopId);
   if(!station) return;
-  mobileMotion=null;
+  cancelCameraMotion();
   [view.x,view.y]=station.p;
   view.scale=Math.max(view.scale,.15);
   byId("view-name").textContent="沿途站牌｜"+station.name;
@@ -1144,7 +1202,7 @@ for(const field of Object.keys(stationFields)){
     const group=stationGroups[field].get(e.target.value);
     byId(field==="stop"?"destination":"stop").value="";
     if(group){
-      mobileMotion=null;
+      cancelCameraMotion();
       const axes=[0,1].map(axis=>group.members.map(p=>p.p[axis]));
       const spans=axes.map(values=>Math.max(...values)-Math.min(...values));
       [view.x,view.y]=axes.map(values=>(Math.max(...values)+Math.min(...values))/2);
