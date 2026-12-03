@@ -40,6 +40,8 @@ const stationGroups = {stop:new Map(),destination:new Map()};
 const stationFields={stop:{side:"out",prompt:"選擇上車站"},destination:{side:"in",prompt:"選擇下車站"}};
 let drag = null, lastFrame = null, baseDirty = true;
 let rotationAnchor=null, secondaryReleaseTime=-Infinity;
+const touchContacts=new Map();
+let touchTap=null, touchGesture=null, touchFrame=null, lastCanvasTouch=-Infinity;
 let referencePoints = [];
 
 function projected([x,y], z=0) {
@@ -572,7 +574,7 @@ function arc(edge) {
 }
 
 function overview() {
-  if(view.w<510 || points.length<2) return;
+  if(view.w<510 || view.h<420 || points.length<2) return;
   const w=145,h=174,l=view.w-w-21,t=view.h-h-42;
   const xs=points.map(p=>p.p[0]),ys=points.map(p=>p.p[1]);
   const xmin=Math.min(...xs),xmax=Math.max(...xs),ymin=Math.min(...ys),ymax=Math.max(...ys);
@@ -681,6 +683,13 @@ function draw() {
   }
   overview();
   byId("north-arrow").style.transform=`rotate(${-view.a}rad)`;
+  const mobileTilt=byId("mobile-tilt");
+  const tilted=view.pitch>.01;
+  if(mobileTilt.getAttribute("aria-pressed")!==String(tilted)){
+    mobileTilt.setAttribute("aria-pressed",tilted);
+    mobileTilt.textContent=tilted ? "2D" : "3D";
+    mobileTilt.title=tilted ? "切換俯視" : "切換 3D 傾角";
+  }
   byId("load-status").hidden=true;
 }
 
@@ -745,7 +754,9 @@ function select(obj) {
   if(obj){
     const [title,line]=description(obj), heading=document.createElement("strong");
     heading.textContent=title;detail.append(heading,line);
+    byId("mobile-panel-title").textContent=title;
   }else detail.textContent="指向或點選弧線及站點可查看明細。";
+  if(!obj) byId("mobile-panel-title").textContent=regionTitles[region];
   if(refreshThreshold) updateFlowThreshold();
   else invalidate();
 }
@@ -761,6 +772,7 @@ function focusHeatPair(start, end) {
   renderStationOptions("destination",stationKey(data.nodes[representative.b].name));
   fitPoints([...ids].map(id=>data.nodes[id]),"熱圖站對｜"+start+" → "+end);
   byId("heatmap").close();
+  if(byId("mobile-panel-toggle").offsetWidth) setMobilePanel(false);
   if(map.getBoundingClientRect().top<0) map.scrollIntoView({block:"start"});
   canvas.focus({preventScroll:true});
 }
@@ -791,6 +803,99 @@ function setCamera(angle, pitch) {
   invalidate(true);
 }
 
+function transformAt(before, after, ratio=1, turn=0, tilt=0) {
+  if(!view.scale) return;
+  const u=(before.x-view.w*.5)/view.scale;
+  const v=-(before.y-view.h*.53)/(view.scale*Math.cos(view.pitch));
+  const c=Math.cos(view.a),s=Math.sin(view.a);
+  const anchor=[view.x+u*c+v*s,view.y-u*s+v*c];
+  view.scale=Math.max(.008,Math.min(1.1,view.scale*ratio));
+  setCamera(view.a+turn,view.pitch+tilt);
+  const [x,y]=projected(anchor);
+  pan(after.x-x,after.y-y);
+}
+
+function touchPoint(event) {
+  const rect=canvas.getBoundingClientRect();
+  return {x:event.clientX-rect.left,y:event.clientY-rect.top};
+}
+
+function touchPair() {
+  const [first,second]=touchContacts.values();
+  const dx=second.x-first.x,dy=second.y-first.y;
+  return {x:(first.x+second.x)/2,y:(first.y+second.y)/2,span:Math.hypot(dx,dy),angle:Math.atan2(dy,dx)};
+}
+
+function angleDelta(a,b) { return Math.atan2(Math.sin(a-b),Math.cos(a-b)); }
+
+function moveTouchPair() {
+  touchFrame=null;
+  if(!touchGesture || touchContacts.size!==2) return;
+  const current=touchPair();
+  const initial=touchGesture.initial;
+  if(current.span<12) return;
+  if(initial.span<12){touchGesture.initial=touchGesture.previous=current;return;}
+  if(!touchGesture.mode){
+    const x=Math.abs(current.x-initial.x),y=Math.abs(current.y-initial.y);
+    if(Math.abs(Math.log(current.span/initial.span))>.055 || Math.abs(angleDelta(current.angle,initial.angle))>.09){
+      touchGesture.mode="transform";
+    }else if(y>=10 && y>x*1.25){
+      touchGesture.mode="tilt";
+    }else if(x>=12){
+      touchGesture.mode="transform";
+    }else return;
+  }
+  const previous=touchGesture.previous;
+  if(touchGesture.mode==="tilt"){
+    setCamera(view.a,view.pitch-(current.y-previous.y)*.008);
+  }else{
+    transformAt(previous,current,current.span/previous.span,angleDelta(current.angle,previous.angle));
+  }
+  touchGesture.previous=current;
+}
+
+function startCanvasTouch(event) {
+  if(touchContacts.size===2) return;
+  lastCanvasTouch=performance.now();
+  canvas.setPointerCapture(event.pointerId);
+  if(rotationAnchor) setPointerRotation(null);
+  byId("tip").hidden=true;
+  const point=touchPoint(event);
+  touchContacts.set(event.pointerId,point);
+  if(touchContacts.size===1){touchTap=point;return;}
+  touchTap=null;
+  const pair=touchPair();
+  touchGesture={initial:pair,previous:pair,mode:null};
+}
+
+function moveCanvasTouch(event) {
+  const before=touchContacts.get(event.pointerId);
+  if(!before) return;
+  const after=touchPoint(event);
+  touchContacts.set(event.pointerId,after);
+  if(touchContacts.size===2){
+    if(touchFrame===null) touchFrame=requestAnimationFrame(moveTouchPair);
+    return;
+  }
+  const anchor=touchTap || before;
+  const dx=after.x-anchor.x,dy=after.y-anchor.y;
+  if(touchTap && Math.hypot(dx,dy)<6) return;
+  touchTap=null;
+  if(view.scale) pan(dx,dy);
+}
+
+function finishCanvasTouch(event, allowTap=false) {
+  if(!touchContacts.has(event.pointerId)) return;
+  lastCanvasTouch=performance.now();
+  if(touchFrame!==null){cancelAnimationFrame(touchFrame);moveTouchPair();}
+  if(allowTap && touchTap && touchContacts.size===1){
+    const point=touchPoint(event);
+    if(Math.hypot(point.x-touchTap.x,point.y-touchTap.y)<6) selectMapHit(find(point.x,point.y));
+  }
+  touchContacts.delete(event.pointerId);
+  touchTap=touchGesture=null;
+}
+
 function setPointerRotation(anchor) {
   rotationAnchor=anchor;
   canvas.classList.toggle("rotating",Boolean(anchor));
@@ -800,6 +905,7 @@ function setPointerRotation(anchor) {
 }
 
 canvas.addEventListener("pointerdown",e=>{
+  if(e.pointerType==="touch"){startCanvasTouch(e);return;}
   if(drag || e.button>2) return;
   const wasRotating=Boolean(rotationAnchor);
   if(wasRotating) setPointerRotation(null);
@@ -811,6 +917,7 @@ canvas.addEventListener("pointerdown",e=>{
   canvas.setPointerCapture(e.pointerId);byId("tip").hidden=true;
 });
 canvas.addEventListener("pointermove",e=>{
+  if(e.pointerType==="touch"){moveCanvasTouch(e);return;}
   if(drag){
     const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
     drag.distance+=Math.hypot(dx,dy);drag.x=e.clientX;drag.y=e.clientY;
@@ -832,6 +939,7 @@ canvas.addEventListener("pointermove",e=>{
   }
 });
 canvas.addEventListener("pointerup",e=>{
+  if(e.pointerType==="touch"){finishCanvasTouch(e,true);return;}
   const ended=drag;
   drag=null;
   if(!ended) return;
@@ -840,8 +948,12 @@ canvas.addEventListener("pointerup",e=>{
     if(ended.distance<5 && !ended.wasRotating) setPointerRotation([e.clientX,e.clientY]);
   }else if(!ended.rotate && ended.distance<5) selectMapHit(find(e.offsetX,e.offsetY));
 });
-canvas.addEventListener("pointercancel",()=>{drag=null;});
-canvas.addEventListener("lostpointercapture",()=>{drag=null;});
+for(const type of ["pointercancel","lostpointercapture"]){
+  canvas.addEventListener(type,event=>{
+    if(event.pointerType==="touch") finishCanvasTouch(event);
+    else drag=null;
+  });
+}
 canvas.addEventListener("pointerenter",e=>{
   if(rotationAnchor) rotationAnchor=[e.clientX,e.clientY];
 });
@@ -853,17 +965,16 @@ canvas.addEventListener("contextmenu",e=>{
   e.preventDefault();
   // Some touchpads report only a context menu. A normal secondary click may
   // fire the same event before or after pointerup, so handle that click once.
-  if(drag || e.timeStamp-secondaryReleaseTime<350) return;
+  if(e.pointerType==="touch" || touchContacts.size || performance.now()-lastCanvasTouch<350 ||
+    drag || e.timeStamp-secondaryReleaseTime<350) return;
   canvas.focus({preventScroll:true});
   setPointerRotation(rotationAnchor ? null : [e.clientX,e.clientY]);
 });
 canvas.addEventListener("auxclick",e=>{if(e.button===1)e.preventDefault();});
 canvas.addEventListener("wheel",e=>{
   e.preventDefault();
-  const previous=view.scale;
-  view.scale=Math.max(.008,Math.min(1.1,previous*Math.exp(-e.deltaY*.001)));
-  const ratio=1-view.scale/previous;
-  pan((e.offsetX-view.w*.5)*ratio,(e.offsetY-view.h*.53)*ratio);
+  const point={x:e.offsetX,y:e.offsetY};
+  transformAt(point,point,Math.exp(-e.deltaY*.001));
 },{passive:false});
 canvas.addEventListener("keydown",e=>{
   if(e.key==="Escape" && rotationAnchor){e.preventDefault();setPointerRotation(null);return;}
@@ -974,12 +1085,56 @@ byId("top-view").addEventListener("click",()=>{
   setCamera(0,0);
 });
 byId("tilted-view").addEventListener("click",()=>setCamera(view.a,rememberedTilt));
+byId("mobile-tilt").addEventListener("click",()=>{
+  if(view.pitch>.01){
+    if(view.pitch>=.1) rememberedTilt=view.pitch;
+    setCamera(view.a,0);
+  }else setCamera(view.a,rememberedTilt);
+});
+for(const [id,ratio] of [["mobile-zoom-in",1.25],["mobile-zoom-out",.8]]){
+  byId(id).addEventListener("click",()=>{
+    const center={x:view.w*.5,y:view.h*.53};
+    transformAt(center,center,ratio);
+  });
+}
 byId("north").addEventListener("click",()=>setCamera(0,view.pitch));
 byId("heatmap-open").addEventListener("click",()=>{
   renderHeatmap();
   byId("heatmap").showModal();
 });
 byId("labels").addEventListener("change",()=>invalidate());
+const panelToggle=byId("mobile-panel-toggle");
+const frame=map.parentElement;
+let sheetPress=null, skipSheetClick=false;
+function setMobilePanel(open) {
+  frame.classList.toggle("panel-open",open);
+  panelToggle.setAttribute("aria-expanded",open);
+  byId("mobile-panel-action").textContent=open ? "收合篩選" : "展開篩選";
+}
+panelToggle.addEventListener("click",event=>{
+  if(event.detail && skipSheetClick){skipSheetClick=false;return;}
+  setMobilePanel(panelToggle.getAttribute("aria-expanded")!=="true");
+});
+panelToggle.addEventListener("pointerdown",event=>{
+  skipSheetClick=false;
+  if(event.pointerType!=="touch") return;
+  sheetPress={x:event.clientX,y:event.clientY,id:event.pointerId};
+  panelToggle.setPointerCapture(event.pointerId);
+});
+panelToggle.addEventListener("pointerup",event=>{
+  if(sheetPress?.id!==event.pointerId) return;
+  const rx=event.clientX-sheetPress.x,ry=event.clientY-sheetPress.y;
+  sheetPress=null;
+  if(Math.abs(ry)<28 || Math.abs(ry)<Math.abs(rx)) return;
+  skipSheetClick=true;
+  setMobilePanel(ry<0);
+});
+panelToggle.addEventListener("pointercancel",()=>{sheetPress=null;});
+byId("panel-content").addEventListener("keydown",event=>{
+  if(event.key!=="Escape" || !panelToggle.offsetWidth || event.defaultPrevented) return;
+  setMobilePanel(false);
+  panelToggle.focus();
+});
 for(const button of byId("region-labels").children)
   button.addEventListener("click",()=>setRegion(Number(button.dataset.region),true));
 const railDirectionButtons=byId("rail-directions").children;

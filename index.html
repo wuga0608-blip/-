@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-Hant">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>南臺南副都心公車起訖圖</title>
 <style>
 :root{color-scheme:dark;font:14px/1.5 "Microsoft JhengHei",system-ui,sans-serif;--text:#edfbf7;--muted:#a9bfc1;--line:#364946;--panel:#131c1e}
@@ -16,15 +16,14 @@ label{display:block;color:var(--muted);font-size:.85rem;margin:8px 0 4px}button,
 #min-flow{width:100%;margin:2px 0 0}#flow-count{margin-top:4px;color:var(--muted);font-size:.84rem}
 .ramp{margin-top:8px;border-radius:3px;height:6px;background:linear-gradient(90deg,#39c7de,#73ddb3 23%,#f6dc75 60%,#f99f54)}.ramp-label{display:flex;justify-content:space-between;color:var(--muted);font-size:.8rem;margin-top:4px}.dot{display:inline-block;width:9px;height:9px;border-radius:100%;border:1px solid #71e4da;margin-right:6px}.dot.end{background:#f7d484;border-color:#f7d484}.dot.legacy{border-style:dashed;border-color:#dde9e9}
 .legend{display:flex;flex-wrap:wrap;gap:7px 13px;margin-top:9px;font-size:.84rem}.detail{padding-bottom:10px;margin-bottom:10px;border-bottom:1px solid var(--line);min-height:50px;color:#cfebe4;font-size:.88rem}.detail strong{display:block;color:#fff}.definition{font-size:.8rem;color:var(--muted)}.hud{pointer-events:none;position:absolute;inset:21px 21px auto;color:#b7cccb;display:flex;justify-content:space-between;font-size:.8rem;letter-spacing:.05em}.hud strong{color:#effaf4}.footer{position:absolute;pointer-events:none;bottom:17px;left:21px;color:#abc0bc;font-size:.75rem;text-shadow:0 0 4px #000}.tip{pointer-events:none;position:absolute;z-index:2;max-width:260px;background:#131d20ed;border:1px solid #4a7771;border-radius:7px;padding:7px 10px;color:#f1fffa;font-size:.85rem;white-space:pre-line}
-@media(max-width:760px){.frame{height:auto;min-height:0;overflow:auto}.stage{position:relative;inset:auto;height:68vh;min-height:400px}.panel{position:relative;width:auto;border-left:0;border-top:1px solid var(--line);padding:20px}}
+canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}#load-status,.region-control{pointer-events:none}.region-control button{pointer-events:auto}
 .footer a{pointer-events:auto;color:inherit;text-underline-offset:3px}
-.north-button{pointer-events:auto;align-self:flex-start;flex:none;width:44px;height:44px;display:flex;align-items:center;justify-content:center;gap:3px;padding:0;border-radius:50%;color:#effaf4;background:#131e22ed;font-weight:bold}.north-button:hover{background:#29443f}#north-arrow{display:inline-block;transform-origin:50% 50%}
+.north-button{pointer-events:auto;align-self:flex-start;flex:none;width:44px;height:44px;display:flex;align-items:center;justify-content:center;gap:3px;padding:0;border-radius:50%;color:#effaf4;background:#131e22ed;font-weight:bold;touch-action:manipulation}.north-button:hover{background:#29443f}#north-arrow{display:inline-block;transform-origin:50% 50%}
 canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #000}
 .region-control{position:absolute;z-index:3;top:12px;left:50%;transform:translateX(-50%);width:min(344px,calc(100% - 170px));padding:5px 9px;border:1px solid #3d5552;border-radius:9px;background:#131e22f5;box-shadow:0 4px 15px #0005}
 .region-labels{display:grid;grid-template-columns:repeat(3,1fr);gap:3px}.region-labels button{white-space:nowrap;padding:6px 4px;border:0;background:transparent;color:#b5cbc8;font-size:.84rem}.region-labels button:hover{background:#293a3d}.region-labels button[aria-pressed="true"]{color:#b7f4da;background:#29443f;font-weight:bold}
 .rail-directions{margin-top:4px;padding-top:4px;border-top:1px solid #3d5552}.rail-directions[hidden]{display:none}
 #rail-scope{margin-top:6px}#rail-scope a{color:#a8e9d8;text-underline-offset:3px}
-@media(max-width:540px){.region-control{top:44px;width:min(310px,calc(100% - 28px))}}
 .route-key{display:flex;align-items:center;gap:8px;margin:0 0 10px;color:var(--muted);font-size:.84rem}.route-key[hidden]{display:none}.route-swatch{width:16px;height:6px;border-radius:3px;background:var(--route-color);flex:none}
 .route-stops{margin-top:8px;padding:6px 9px;border:1px solid #3d5552;border-radius:6px}.route-stops summary{cursor:pointer;color:#e8dcff}.route-stops ol{margin:5px 0 2px;padding-left:27px;max-height:230px;overflow:auto}.route-stops li{padding:2px 0;color:var(--muted)}.route-stops li button{padding:2px 5px;border:0;background:transparent}.route-stops li button:hover{background:#293a3d}.dot.route-stop{border-color:#d5c4fa;background:#3e3652}
 .panel-details{margin-top:8px}.panel-details summary{cursor:pointer;color:#c9e6df;font-size:.9rem}.panel-details p{margin-top:7px}#station-search{width:100%;padding:6px 9px;border-radius:6px;border:1px solid #3d5552;background:#1a292a;color:var(--text);font:inherit}
@@ -37,8 +36,34 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
 .heat-grid thead th{position:sticky;top:0;background:#172125;color:#dcebe8;min-width:74px;z-index:1}.heat-grid th:first-child{position:sticky;left:0;background:#172125;text-align:right;min-width:150px}.heat-grid thead th:first-child{z-index:2}
 .heat-grid td{border-radius:4px;white-space:nowrap}.heat-grid .heat-total{text-align:right;font-weight:bold;color:#c3f1de}.heat-grid tfoot th,.heat-grid tfoot td{border-top:1px solid var(--line)}
 .heat-legend{display:flex;flex-wrap:wrap;gap:5px 12px;color:var(--muted);font-size:.8rem}.heat-key::before{content:"";display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:5px;background:var(--swatch)}
-@media(max-width:760px){#heatmap{padding:13px}#heatmap[open]{display:flex;flex-direction:column}.heat-head,.heat-note,.heat-legend{flex:none}.heat-scroll{min-height:0}.heat-grid{font-size:.84rem}}
 @media(max-width:540px){.heat-grid th:first-child{min-width:94px;max-width:104px;overflow-wrap:anywhere}.heat-head h2{font-size:1.12rem}}
+.mobile-map-tools,.mobile-panel-toggle{display:none}
+@media(max-width:768px), (pointer:coarse) and (max-height:500px){
+ .frame{--dock-height:calc(54px + env(safe-area-inset-bottom));height:100dvh;min-height:0;overscroll-behavior:none}
+ .stage{inset:0 0 var(--dock-height);overflow:hidden}
+ .hud{inset:max(10px,env(safe-area-inset-top)) max(10px,env(safe-area-inset-right)) auto max(10px,env(safe-area-inset-left))}
+ #view-name,#camera-status{max-width:calc(100% - 56px);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+ .region-control{top:calc(max(10px,env(safe-area-inset-top)) + 46px);width:min(344px,calc(100% - 26px))}
+ .region-labels button{min-height:38px;touch-action:manipulation}
+ .stage .footer{bottom:7px;left:max(10px,env(safe-area-inset-left));right:max(10px,env(safe-area-inset-right));font-size:.65rem}
+ .mobile-map-tools{position:absolute;z-index:3;right:max(10px,env(safe-area-inset-right));bottom:42px;display:flex;flex-direction:column;gap:5px;pointer-events:none}
+ .mobile-map-tools button{pointer-events:auto;width:44px;height:44px;padding:0;background:#131e22f5;font-weight:bold;touch-action:manipulation}
+ .mobile-map-tools button[aria-pressed="true"]{color:#b7f4da;background:#29443f}
+ .panel{z-index:4;inset:auto 0 0;width:auto;height:var(--dock-height);padding:0 max(12px,env(safe-area-inset-right)) env(safe-area-inset-bottom) max(12px,env(safe-area-inset-left));border:1px solid var(--line);border-bottom:0;border-radius:15px 15px 0 0;overflow:hidden;display:flex;flex-direction:column}
+ .frame.panel-open .panel{height:min(72dvh,590px);box-shadow:0 -10px 32px #0007}
+ .mobile-panel-toggle{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:7px;min-height:53px;width:100%;padding:13px 3px 3px;border:0;background:transparent;text-align:left;touch-action:none;position:relative;flex:none}
+ .mobile-panel-toggle:hover{background:transparent}.mobile-panel-toggle:active{background:#24403c}.mobile-panel-toggle::before{content:"";position:absolute;top:6px;left:50%;width:32px;height:3px;transform:translateX(-50%);border-radius:3px;background:#70918b}
+ #mobile-panel-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:bold}#mobile-panel-action{color:#b7f4da;font-size:.84rem}
+ .frame.panel-open #mobile-panel-title{visibility:hidden}
+ .panel-content{display:none;min-height:0;padding:0 4px 14px;overflow:auto;overscroll-behavior:contain;touch-action:pan-y}
+ .frame.panel-open .panel-content{display:block}
+ .panel-summary{height:224px;gap:8px}.panel-summary h1{font-size:1.25rem}.panel-summary .kicker{display:none}#period-label{margin-top:4px}
+ .panel-content select,.panel-content #station-search{min-height:44px;font-size:16px}
+ .panel-content .row button,#heatmap-open{min-height:42px}
+ #heatmap{max-height:min(89dvh,calc(100dvh - 20px));padding:13px}#heatmap[open]{display:flex;flex-direction:column}
+ .heat-head,.heat-note,.heat-legend{flex:none}.heat-scroll{min-height:0}.heat-grid{font-size:.84rem}.heat-cell-action{min-height:27px}
+}
+@media(pointer:coarse) and (orientation:landscape) and (max-height:500px){.region-control{top:max(8px,env(safe-area-inset-top))}#view-name,#camera-status{max-width:max(72px,calc(50% - 184px))}.mobile-map-tools{flex-direction:row;bottom:26px}}
 </style>
 <main class="frame">
  <div class="stage" id="stage">
@@ -58,10 +83,19 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
     <button type="button" data-direction="in" aria-pressed="true">下車</button>
    </div>
   </div>
+  <div class="mobile-map-tools" role="group" aria-label="地圖視角與縮放">
+   <button type="button" id="mobile-tilt" aria-pressed="false" title="切換 3D 傾角">3D</button>
+   <button type="button" id="mobile-zoom-in" aria-label="放大地圖">＋</button>
+   <button type="button" id="mobile-zoom-out" aria-label="縮小地圖">−</button>
+  </div>
   <div class="footer"><span id="osm-credit" hidden><a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a>　© <a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a>　© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>　·　</span><span>計畫區：南臺南交通門戶專案　·　TWD97 / TM2 121</span></div>
   <div id="tip" class="tip" hidden></div>
  </div>
  <aside class="panel">
+  <button type="button" id="mobile-panel-toggle" class="mobile-panel-toggle" aria-expanded="false" aria-controls="panel-content">
+   <span id="mobile-panel-title">南臺南副都心</span><span id="mobile-panel-action">展開篩選</span>
+  </button>
+  <div id="panel-content" class="panel-content">
   <header class="panel-summary">
    <div class="panel-summary-copy" tabindex="0" role="group" aria-label="公車旅次摘要">
     <p class="kicker">公共運輸｜站間起訖</p>
@@ -103,7 +137,7 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
    <button id="lower-flow" type="button" hidden></button>
    <div class="row"><button id="top-view" type="button">正上方俯視</button><button id="tilted-view" type="button">3D 傾角</button></div>
    <details class="panel-details"><summary>操作說明</summary>
-    <p id="camera-help" class="definition">觸控板在地圖上用兩指按一下，再用單指移動游標來旋轉、傾斜。點一下或按 Esc 結束。也可按住 Shift、滑鼠右鍵或滾輪鍵拖曳。</p>
+    <p id="camera-help" class="definition">手機上單指拖曳可平移，雙指開合可縮放、轉動可旋轉，雙指並排上下拖可調傾角。電腦可按住 Shift、滑鼠右鍵或滾輪鍵拖曳，也可在觸控板上用兩指點一下再移動游標，按 Esc 結束。</p>
    </details>
    <label class="chk"><input type="checkbox" id="labels">顯示所有上車站名</label>
   </section>
@@ -117,6 +151,7 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
    </details>
   </section>
   <section id="source-note" class="definition"></section>
+  </div>
  </aside>
 </main>
 <dialog id="heatmap" aria-labelledby="heat-title">
@@ -129,5 +164,5 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
  <div id="heat-legend" class="heat-legend"></div>
 </dialog>
 <script defer src="station-data.js?v=base-boardings"></script>
-<script defer src="map.js?v=clear-year"></script>
+<script defer src="map.js?v=mobile-gestures"></script>
 </html>
