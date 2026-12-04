@@ -25,6 +25,7 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
 .rail-directions{margin-top:4px;padding-top:4px;border-top:1px solid #3d5552}.rail-directions[hidden]{display:none}
 #rail-scope{margin-top:6px}#rail-scope a{color:#a8e9d8;text-underline-offset:3px}
 .route-key{display:flex;align-items:center;gap:8px;margin:0 0 10px;color:var(--muted);font-size:.84rem}.route-key[hidden]{display:none}.route-swatch{width:16px;height:6px;border-radius:3px;background:var(--route-color);flex:none}
+.station-route-key{display:flex;flex-wrap:wrap;gap:6px 14px;list-style:none;margin:0 0 10px;padding:0;color:var(--muted);font-size:.84rem}.station-route-key[hidden]{display:none}.station-route-key li{display:flex;align-items:center;gap:6px}
 .route-stops{margin-top:8px;padding:6px 9px;border:1px solid #3d5552;border-radius:6px}.route-stops summary{cursor:pointer;color:#e8dcff}.route-stops ol{margin:5px 0 2px;padding-left:27px;max-height:230px;overflow:auto}.route-stops li{padding:2px 0;color:var(--muted)}.route-stops li button{padding:2px 5px;border:0;background:transparent}.route-stops li button:hover{background:#293a3d}.dot.route-stop{border-color:#d5c4fa;background:#3e3652}
 .panel-details{margin-top:8px}.panel-details summary{cursor:pointer;color:#c9e6df;font-size:.9rem}.panel-details p{margin-top:7px}#station-search{width:100%;padding:6px 9px;border-radius:6px;border:1px solid #3d5552;background:#1a292a;color:var(--text);font:inherit}
 #lower-flow{margin-top:6px;font-size:.85rem;color:#b7f4da}.heat-cell-action{display:block;width:100%;border:0;border-radius:2px;padding:1px 2px;background:transparent;color:inherit}.heat-cell-action:hover{background:#ffffff24;outline:1px solid currentColor}.heat-head form{flex:none}
@@ -134,11 +135,17 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
   </header>
   <section>
    <div class="detail" id="detail" aria-live="polite">點選弧線或站點可查看明細。</div>
+   <ul id="station-route-key" class="station-route-key" aria-label="所選站點的公車路線" hidden></ul>
    <label for="month">統計月份</label>
-   <select id="month"><option value="">全年（2025/11–2026/10）</option></select>
+   <select id="month"><option value="2026">2026 年度（2025/11–2026/10）</option></select>
    <label for="route">路線</label>
    <select id="route"></select>
    <p id="reform-status" class="definition" style="margin-top:6px"></p>
+   <details id="board-only" class="route-stops" hidden>
+    <summary id="board-only-total">僅有上車資料</summary>
+    <p class="definition">這些紀錄只有上車站。站名相同的人次合計。</p>
+    <ol id="board-only-list"></ol>
+   </details>
    <details id="route-stops" class="route-stops" hidden>
     <summary id="route-stop-summary">沿途站牌</summary>
     <p id="route-stop-source" class="definition"></p>
@@ -185,10 +192,10 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
   <div><h2 id="heat-title"><span id="heat-route" class="heat-route"></span>公車上下車熱圖</h2><p id="heat-meta" class="heat-meta"></p></div>
   <form method="dialog"><button type="submit" autofocus>關閉熱圖</button></form>
  </div>
- <p class="heat-note">列為上車站，欄為下車站。同名站位合計，列出前 14 個上車站，其餘合併。熱圖依目前篩選統計全部可辨識人次。點選單一站對的人次可在地圖定位。</p>
+ <p id="heat-note" class="heat-note">列為上車站，欄為下車站。同名站位合計，列出前 14 個上車站，其餘合併。點選單一站對的人次可在地圖定位。</p>
  <div id="heat-grid" class="heat-scroll" tabindex="0" aria-label="可捲動的公車起訖矩陣"></div>
  <div id="heat-legend" class="heat-legend"></div>
 </dialog>
-<script defer src="station-data.js?v=base-boardings"></script>
-<script defer src="map.js?v=keep-month-link"></script>
+<script defer src="station-data.js?v=to1a-36-months"></script>
+<script defer src="map.js?v=station-route-focus"></script>
 </html>
