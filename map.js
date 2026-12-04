@@ -1,1674 +1,1545 @@
-
 "use strict";
-const data = window.busMapData;
-const months=data.months||[];
-const years=months.flatMap((first,start)=>{
-  const end=start+11, last=months[end];
-  return first.endsWith("-11") && last?.endsWith("-10") ?
-    [{year:last.slice(0,4),first,last,start,end}] : [];
-});
-const defaultYear=years.find(period=>period.first===data.defaultYearStart) || years.at(-1);
-const periods=new Map(months.map((month,index)=>[month,{first:month,last:month,start:index,end:index}]));
-for(const period of years) periods.set(period.year,period);
-const assigned105=data.assigned105||[];
+
 const byId = id => document.getElementById(id);
-const canvas = byId("map"), ctx = canvas.getContext("2d");
-const base = document.createElement("canvas"), bg = base.getContext("2d");
-const routeCanvas = document.createElement("canvas"), routeContext = routeCanvas.getContext("2d");
-const overviewCanvas=document.createElement("canvas"), overviewContext=overviewCanvas.getContext("2d");
-const overviewSize={width:145,height:174};
-let overviewContent={stops:[],shapes:[]}, overviewDirty=true;
-const groundPaths = new WeakMap();
-const map = byId("stage"), format = new Intl.NumberFormat("zh-TW");
-const palette = [[0,[52,205,232]],[800,[112,230,181]],[3000,[247,221,116]],[9000,[249,151,70]]];
-const maximumPitch = 1.45; // A near-horizontal view still needs an invertible ground projection.
-const view = {x:-385, y:-45, scale:0, a:0, pitch:0, w:0, h:0, pixel:1};
-const routeReforms = {
-  three:{month:"2026-03", before:"舊3", after:["103"], label:"舊 3 → 103（3/25）"},
-  five:{month:"2026-08", before:"舊5（改制前）", after:["105","25"], label:"舊 5 → 105、25（8/21）"},
+const number = new Intl.NumberFormat("zh-TW");
+const fmt = n => number.format(n);
+const canvas = byId("map");
+const ctx = canvas.getContext("2d");
+const data = window.bikeData;
+const base = window.bikeBase;
+const osm = window.bikeOSM;
+const controls = {period: byId("month"), rent: byId("rent"), back: byId("return"), min: byId("min-flow")};
+const arcPalette = [
+  [0,[62,187,248]],[300,[71,233,213]],[650,[255,226,103]],[1200,[255,158,74]],[2000,[255,113,123]],
+];
+const arcStyleCache = new WeakMap();
+const desktopMaximumPitch = 1.45;
+const desktopTilt = .62;
+const profileNames = {all:"全部旅次",weekday:"YouBike 2.0 週間群像",weekend:"YouBike 2.0 週末群像"};
+const maxStationLinks = 1000;
+const monthlyLoopClasses = [
+  {minimum:50,metres:100,colour:[255,192,132]},
+  {minimum:100,metres:250,colour:[255,162,119]},
+  {minimum:500,metres:500,colour:[249,130,119]},
+  {minimum:1000,metres:1000,colour:[242,105,136]},
+];
+const pairsByMonth = new Map();
+const periods = new Map();
+const pairKey = (a,b) => (a << 16) | b;
+const endpoint = station => station === "" ? null : Number(station);
+const stations = data?.stations.map(([uid,name,p,district,address,capacity], id) => (
+  {uid,name,p,district,address,capacity,id}
+)) || [];
+const camera = {x:0,y:0,scale:0,angle:0,pitch:0,w:0,h:0,pixel:1};
+const cityViews = {city:null,centre:[-2000,-1900,13600],base:null,rail:null};
+const scopeNames = {base:"計畫區",city:"全臺南",rail:"臺南車站"};
+const scopeRadius = 500;
+const routeRadius = 100;
+const flowPresets = [10,30,50,150,500,1000];
+const heatColors = ["#26343f","#253f3e","#285851","#327767","#519e7d","#aaebbb"];
+const heatLimits = [1,10,100,500,2000];
+const directions = {base:"both",rail:"both"};
+const scopeStations = new Map();
+const monthValues = [];
+const calendarMonths = data ? data.months.slice().reverse() : [];
+const routeGroups = new Map();
+const state = {
+  epoch:0,pairs:null,filtered:[],visible:[],selected:null,tracked:null,view:"base",busy:false,route:"",
+  profile:"all",period:null,loopClasses:monthlyLoopClasses,matrixMode:"station",districtPair:null,stationTotals:null,
 };
-const secondRouteReform={month:"2026-04", before:"舊2", after:["102"], label:"舊 2 → 102（4/22）"};
-const regionTitles=["南臺南副都心","基地與臺南火車站","臺南火車站周邊"];
-const regionHashes=["#base","#combined","#rail"];
-const baseFlow={initial:50,max:1000};
-const regionalFlow={initial:1000,max:5000};
-const flowPresets=[10,50,150,1000];
-let region=0;
-const directionsByRegion=["in",null,"both"];
-const baseLinks=data.links.filter(e=>e.g===0);
-const regionLinks=[baseLinks,null,data.railLinks||[]];
-const baseBoardingExtra=data.baseBoardingExtra||[];
-const baseDirectionalLinks={in:subtractLinks(baseLinks,data.baseInternalArrivals||[]),
-  out:data.baseBoardings||[],both:mergeLinks([...baseLinks,...baseBoardingExtra])};
-const railStationIds=new Set(["rail-north","rail-south","rail-a","rail-b","rail-c","rail-d","rail-9913","rail-9914"]);
-const directionUnits={out:"上車人次",both:"公車旅次",in:"下車人次"};
-let edges = [], points = [], visibleLines = [], visiblePoints = [], selected = null;
-let stationSelection=null;
-let boardOnlyGroups=new Map();
-let trackedLink=null;
-let shownEdges = [];
-let stopPatterns=[], routeStopPoints=new Map(), visibleRouteStops=[];
-const routeShapes=(data.routeShapes || []).map(route=>({...route,paths:Object.values(route.directions).flat()}));
-const regionalRouteShapes=[...routeShapes,...(data.railRouteShapes||[]).map(route=>
-  ({...route,paths:Object.values(route.directions).flat()}))];
-const routeShapeByName=new Map(regionalRouteShapes.map(shape=>[shape.name,shape]));
-const baseOverviewRoutes=[...routeShapes.map(shape=>shape.name),routeReforms.three.before,routeReforms.five.before];
-const legacyRouteColors={"舊2":"#dda7f1","舊3":"#f7a7b1",[routeReforms.five.before]:"#f3c693"};
-const routeOpacity=.2;
-let selectedRouteShape=null;
-const stationGroups = {stop:new Map(),destination:new Map()};
-const stationFields={stop:{side:"out",prompt:"選擇上車站"},destination:{side:"in",prompt:"選擇下車站"}};
-let drag = null, lastFrame = null, baseDirty = true;
-const reducedMotion=matchMedia("(prefers-reduced-motion: reduce)");
-const compactMap=matchMedia("(max-width: 768px), (pointer: coarse) and (max-height: 500px)");
-let cameraMotion=null;
-let pinchZoom=null;
-const zoomInertiaDuration=420, zoomInertiaDecay=135;
-let rotationAnchor=null, secondaryReleaseTime=-Infinity;
-const touchContacts=new Map();
-const touchLineRadius=14;
-let touchTap=null, touchGesture=null, touchFrame=null, lastCanvasTouch=-Infinity;
-let referencePoints = [];
+const monthlyThreshold = 50;
+const aggregateThreshold = 1000;
+const profileThresholds = {all:monthlyThreshold,weekday:monthlyThreshold,weekend:monthlyThreshold};
+const compactLayout = matchMedia("(max-width:770px),(pointer:coarse) and (hover:none)");
+const touchPrimary = matchMedia("(pointer:coarse) and (hover:none)");
+const heatSide = matchMedia("(min-width:1180px) and (hover:hover)");
+let inputMode = touchPrimary.matches ? "touch" : "mouse";
+let touchRotate = false;
+let thresholdMessageTimer;
+let geometry;
+let frame = 0;
+let hitPoints = [];
+let hitArcs = [];
+let hitPaths = [];
+let hover;
+let rotationAnchor;
+let secondaryReleaseTime = -Infinity;
+let lastCanvasTouch = -Infinity;
+window.bikeMonths = Object.create(null);
+window.bikeProfiles = Object.create(null);
 
-function projected([x,y], z=0) {
-  x -= view.x; y -= view.y;
-  const cos = Math.cos(view.a), sin = Math.sin(view.a);
-  return [view.w*.5 + (x*cos-y*sin)*view.scale, view.h*.53 - ((x*sin+y*cos)*Math.cos(view.pitch)+z*Math.sin(view.pitch))*view.scale];
+function node(tag, label) {
+  const element = document.createElement(tag);
+  if (label !== undefined) element.textContent = label;
+  return element;
 }
 
-function invalidate(background=false) {
-  baseDirty ||= background;
-  if (lastFrame === null) lastFrame = requestAnimationFrame(draw);
-}
-
-function option(value, title) { return new Option(title, value); }
-
-function stationKey(name) {
-  return name.normalize("NFKC").replaceAll("臺","台").replace(/\s+/g,"");
-}
-
-function groupStations(field, side) {
-  const groups=stationGroups[field];
-  groups.clear();
-  for(const point of points.filter(p=>p[side])){
-    const key=stationKey(point.name);
-    if(!groups.has(key)) groups.set(key,{key,field,side,name:point.name,ids:new Set(),members:[],total:0});
-    const group=groups.get(key);
-    group.ids.add(point.id);
-    group.members.push(point);
-    group.total+=point[side];
+function pathsToCanvas(paths, closed=false) {
+  const shape = new Path2D();
+  for (const path of paths) {
+    if (!path.length) continue;
+    shape.moveTo(...path[0]);
+    for (const p of path.slice(1)) shape.lineTo(...p);
+    if (closed) shape.closePath();
   }
+  return shape;
 }
 
-function renderStationOptions(field, preferred=byId(field).value) {
-  const control=byId(field);
-  const groups=stationGroups[field];
-  const query=stationKey(byId("station-search").value).toLowerCase();
-  const stations=[...groups.values()].filter(station=>station.key===preferred || station.key.toLowerCase().includes(query))
-    .sort((a,b)=>a.name.localeCompare(b.name,"zh-Hant"));
-  const prompt=stations.length ? stationFields[field].prompt : groups.size ? "找不到相符的站名" : "這條路線無可定位站牌";
-  control.replaceChildren(option("",prompt),...stations.map(station=>option(station.key,station.name)));
-  if(groups.has(preferred)) control.value=preferred;
-  control.disabled=!stations.length;
-}
-
-const heatColors=["#26343f","#203d3e","#23594c","#267a5b","#55a976","#a9e59a"];
-const heatThresholds=[1,10,100,500,2000];
-function heatStation(id) {
-  const name=data.nodes[id].name.replaceAll("(","（").replaceAll(")","）");
-  return name.startsWith("巴克禮公園") ? "巴克禮公園（長榮酒店）" : name;
-}
-
-function renderHeatmap() {
-  const route=byId("route").selectedOptions[0];
-  const routeName=route.textContent.replace(/（(?:改制前|改制後|票證缺值|無可辨識票證|歸類資料|僅有上車)）| · 無可辨識票證/g, "");
-  const titleRoute=/^\d+$/.test(routeName) ? routeName+" 路" : routeName;
-  byId("heat-route").textContent=route.value ? titleRoute+"｜" : "";
-  const grid=byId("heat-grid");
-  grid.replaceChildren();
-  byId("heat-meta").textContent=[byId("period-label").textContent,
-    ...(!route.value?[route.textContent]:[]),byId("totals").textContent].join(" · ");
-  byId("heat-note").textContent="僅計入上下車站均可辨識的票證紀錄。列為上車站，欄為下車站。同名站位合計，列出前 14 個上車站，其餘合併。"+
-    (route.value==="105" ? "本表含依指定規則歸入 105 的舊 5 路紀錄。" : "")+"點選單一站對的人次可在地圖定位。";
-  if(!edges.length){
-    grid.textContent=byId("summary").textContent;
-    byId("heat-legend").replaceChildren();
-    return;
+function osmPaths(paths,closed=false) {
+  const shape = new Path2D();
+  for (const path of paths) {
+    if (path.length<4) continue;
+    shape.moveTo(path[0],path[1]);
+    for (let i=2;i<path.length;i+=2) shape.lineTo(path[i],path[i+1]);
+    if (closed) shape.closePath();
   }
-  const starts=new Map(), ends=new Map(), matrix=new Map();
-  for(const edge of edges){
-    const start=heatStation(edge.a),end=heatStation(edge.b);
-    starts.set(start,(starts.get(start)||0)+edge.n);
-    ends.set(end,(ends.get(end)||0)+edge.n);
-    if(!matrix.has(start)) matrix.set(start,new Map());
-    const counts=matrix.get(start);
-    counts.set(end,(counts.get(end)||0)+edge.n);
-  }
-  const ordered=totals=>[...totals.keys()].sort((a,b)=>totals.get(b)-totals.get(a)||a.localeCompare(b,"zh-Hant"));
-  const allStarts=ordered(starts), endNames=ordered(ends), shown=allStarts.slice(0,14);
-  const rows=shown.map(label=>({label,counts:endNames.map(end=>matrix.get(label).get(end)||0),linkable:true}));
-  if(allStarts.length>shown.length){
-    const other=allStarts.slice(shown.length);
-    rows.push({label:"其他上車站（合計）",counts:endNames.map(end=>
-      other.reduce((sum,start)=>sum+(matrix.get(start).get(end)||0),0))});
-  }
-  const table=document.createElement("table");
-  table.className="heat-grid";
-  table.setAttribute("aria-label","上車站與下車站人次矩陣");
-  function cell(row,tag,value,className=""){
-    const node=document.createElement(tag);
-    node.textContent=value;
-    node.className=className;
-    row.append(node);
-    return node;
-  }
-  const header=table.createTHead().insertRow();
-  for(const label of ["上車站／下車站",...endNames,"合計"]) cell(header,"th",label).scope="col";
-  const body=table.createTBody();
-  for(const {label,counts,linkable} of rows){
-    const row=body.insertRow();
-    cell(row,"th",label).scope="row";
-    counts.forEach((count,index)=>{
-      const bin=heatThresholds.filter(minimum=>count>=minimum).length;
-      const node=cell(row,"td",count?format.format(count):"–");
-      node.style.backgroundColor=heatColors[bin];
-      if(bin>=4) node.style.color="#152821";
-      node.title=label+" → "+endNames[index]+"："+format.format(count)+" 人次";
-      if(count && linkable){
-        const button=document.createElement("button");
-        button.type="button";
-        button.className="heat-cell-action";
-        button.textContent=node.textContent;
-        button.setAttribute("aria-label",node.title+"，在地圖上定位");
-        button.addEventListener("click",()=>focusHeatPair(label,endNames[index]));
-        node.replaceChildren(button);
-      }
-    });
-    cell(row,"td",format.format(counts.reduce((a,b)=>a+b,0)),"heat-total");
-  }
-  const footer=table.createTFoot().insertRow();
-  cell(footer,"th","下車合計").scope="row";
-  for(const name of endNames) cell(footer,"td",format.format(ends.get(name)),"heat-total");
-  cell(footer,"td",format.format(edges.reduce((sum,e)=>sum+e.n,0)),"heat-total").id="heat-total";
-  grid.append(table);
-  const legend=["0","1–9","10–99","100–499","500–1,999","2,000 以上"].map((text,i)=>{
-    const key=document.createElement("span");
-    key.className="heat-key";key.style.setProperty("--swatch",heatColors[i]);key.textContent=text;
-    return key;
-  });
-  byId("heat-legend").replaceChildren(...legend);
+  return shape;
 }
 
-function routePeriod(reform, period) {
-  const before = period.first<=reform.month;
-  const after = period.last>=reform.month;
-  return {before,after, ids:[...(before?[reform.before]:[]),...(after?reform.after:[])]};
+function centroidLabel(polygons) {
+  // Place the label at the vertex average of the largest simplified ring.
+  const ring = polygons.reduce((longest, polygon) => polygon[0].length > longest.length ? polygon[0] : longest, []);
+  const [x,y] = ring.reduce(([sx,sy], [px,py]) => [sx+px,sy+py], [0,0]);
+  return [x/ring.length,y/ring.length];
 }
 
-function linkKey(edge) { return JSON.stringify([edge.r,edge.a,edge.b]); }
-
-function subtractLinks(records, deductions) {
-  const overlaps=new Map(deductions.map(edge=>[linkKey(edge),edge]));
-  return records.map(edge=>{
-    const overlap=overlaps.get(linkKey(edge));
-    return overlap ? {...edge,n:edge.n-overlap.n,
-      monthly:edge.monthly.map((count,i)=>count-overlap.monthly[i])} : edge;
-  }).filter(edge=>edge.n>0 || edge.monthly?.some(count=>count>0));
+function invalidate() {
+  if (!frame) frame = requestAnimationFrame(draw);
 }
 
-function mergeLinks(records) {
-  const groups=new Map();
-  for(const edge of records){
-    const existing=groups.get(linkKey(edge));
-    groups.set(linkKey(edge),existing ? {...edge,n:existing.n+edge.n,
-      monthly:edge.monthly.map((count,i)=>count+existing.monthly[i])} : edge);
-  }
-  return [...groups.values()];
+function project([x,y], height=0) {
+  const dx = x-camera.x, dy = y-camera.y;
+  const c = Math.cos(camera.angle), s = Math.sin(camera.angle);
+  return [
+    camera.w/2 + (dx*c-dy*s)*camera.scale,
+    camera.h/2 - ((dx*s+dy*c)*Math.cos(camera.pitch)+height*Math.sin(camera.pitch))*camera.scale,
+  ];
 }
 
-function combinedLinks() {
-  return mergeLinks([...subtractLinks(baseLinks,data.railOverlap||[]),
-    ...subtractLinks(baseBoardingExtra,data.baseBoardRailOverlap||[]),...regionLinks[2]]);
+function unproject([x,y]) {
+  const vx = (x-camera.w/2)/camera.scale;
+  const vy = (camera.h/2-y)/(camera.scale*Math.cos(camera.pitch));
+  const c = Math.cos(camera.angle), s = Math.sin(camera.angle);
+  return [camera.x+vx*c+vy*s,camera.y-vx*s+vy*c];
 }
 
-function tripScope(direction) {
-  const area=region===0 ? "基地" : "火車站周邊";
-  return {out:`從${area}站牌上車，前往其他站。`,
-    both:`在${area}站牌上車或下車，每趟計一次。`,
-    in:`從其他站上車，在${area}站牌下車。`}[direction];
-}
-
-function periodCount(monthly=[], period) {
-  if(period.start===period.end) return monthly[period.start]||0;
-  let count=0;
-  for(let index=period.start;index<=period.end;index++) count+=monthly[index]||0;
-  return count;
-}
-
-function regionalBoardRecords(areas=[[],[]]) {
-  return region===1 ? areas.flat() : areas[region===0 ? 0 : 1];
-}
-
-function updateBoardOnly(period, route, familyRoutes) {
-  boardOnlyGroups=new Map();
-  const applies=record=>!route || (familyRoutes || [route]).includes(record.r);
-  for(const record of regionalBoardRecords(data.boardOnly).filter(applies)){
-    const count=periodCount(record.monthly,period);
-    if(!count) continue;
-    const key=stationKey(record.name);
-    if(!boardOnlyGroups.has(key)) boardOnlyGroups.set(key,{key,name:record.name,count:0,ids:new Set()});
-    const group=boardOnlyGroups.get(key);
-    group.count+=count;
-    for(let index=period.start;index<=period.end;index++){
-      for(const id of record.sites?.[index]||[]) group.ids.add(id);
-    }
-  }
-  const items=[...boardOnlyGroups.values()].sort((a,b)=>b.count-a.count || a.name.localeCompare(b.name,"zh-Hant"));
-  const total=items.reduce((sum,group)=>sum+group.count,0);
-  const boardings=regionalBoardRecords(data.boardTotals).filter(applies)
-    .reduce((sum,record)=>sum+periodCount(record.monthly,period),0);
-  const share=new Intl.NumberFormat("zh-TW",{style:"percent",maximumFractionDigits:1});
-  byId("board-only-total").textContent=total ? `共 ${format.format(total)} 人次`+
-    (boardings ? `（占總上車量 ${share.format(total/boardings)}）` : "") : "目前篩選條件下無僅上車紀錄";
-  byId("board-only").hidden=region!==1 && !total;
-  const details=byId("board-only-details");
-  details.hidden=!total;
-  if(!total) details.open=false;
-  byId("board-only-list").replaceChildren(...items.map(group=>{
-    const li=document.createElement("li");
-    const text=group.name+" · "+format.format(group.count)+" 人次";
-    if(group.ids.size){
-      const button=document.createElement("button");
-      button.type="button";
-      button.dataset.boardStation=group.key;
-      button.textContent=text;
-      li.append(button);
-    }else li.textContent=text+"（站位待確認）";
-    return li;
-  }));
-  return total>0;
-}
-
-function updateRailScope(period, route) {
-  const scope=byId("rail-scope");
-  scope.hidden=false;
-  const direction=directionsByRegion[region];
-  const stat=monthly=>periodCount(monthly,period);
-  byId("source-note").textContent="資料：臺南市公車電子票證 TO1A（2023/11–2026/10）、2026/10/29 公車站牌圖層。"+
-    "2026/01 起的原檔未收錄單次刷卡資料，月間涵蓋票制不同。"+(region ?
-    "火車站範圍含前站及香格里拉飯店兩側。舊圓環站點為約略位置。" :
-    "部分舊代碼按同名或鄰近站位定位。");
-  if(route==="105"){
-    scope.textContent="105 全線歸類資料。8/21 起舊 5 路紀錄依指定規則歸入 105，原檔標記路線資訊錯誤。";
-    return;
-  }
-  const missing=stat(data.unlocated?.[region]?.[direction || "both"]);
-  const unlocated=!route && missing ? " 另有 "+format.format(missing)+" 人次的站位待確認。" : "";
-  if(!region){
-    scope.textContent=tripScope(direction)+unlocated;
-    return;
-  }
-  const notice=document.createElement("a");
-  notice.href=data.railStationNotice; notice.target="_blank"; notice.rel="noopener";
-  notice.textContent="3/7 改站公告";
-  const dates=period.last<"2026-03" ? "前站採舊北站、舊南站。" :
-    period.first>"2026-03" ? "前站採成功路 A、B 與中山路 C、D 站。" : "舊北、南站計至 3/6，3/7 起採 A、B、C、D 站。";
-  const overlap=stat(data.deduplicated);
-  const coverage=region===2 ? tripScope(direction) : "基地與火車站周邊上下車合計"+
-    (!route ? "，已扣除 "+format.format(overlap)+" 重複人次。" : "，同一趟只計一次。");
-  scope.replaceChildren(dates+coverage+unlocated+" ",notice);
-}
-
-function setRegionCamera() {
-  if(!view.w || !view.h) return;
-  cancelCameraMotion();
-  const [railX,railY]=data.railCenter||[0,0];
-  const cameras=[[-385,-45,20500,13200,"計畫區近看"],
-    [railX*.6,railY*.6,20500,13200,"兩區總覽"],
-    [railX,railY,15400,10500,"臺南火車站近看"]];
-  const [x,y,width,height,label]=cameras[region];
-  Object.assign(view,{x,y,scale:Math.min(view.w/width,view.h/height),a:0,pitch:0});
-  byId("view-name").textContent=label;
-  invalidate(true);
-}
-
-function setRegion(index, updateUrl=false) {
-  if(region!==index){
-    region=index;
-    if(updateUrl && location.hash!==regionHashes[index]) history.pushState(null,"",regionHashes[index]);
-    finishFlowEdit(false);
-    const {initial,max}=region ? regionalFlow : baseFlow;
-    flowSlider.max=max;
-    flowSlider.value=initial;
-    flowInput.setAttribute("aria-label",`輸入連線最低人次，1 至 ${format.format(max)}`);
-    byId("station-search").value="";
-    for(const id of ["route","stop","destination"]) byId(id).value="";
-    select(null);
-    resetData(true,true);
-    setRegionCamera();
-  }
-  byId("region-heading").textContent=regionTitles[index];
-  refreshDirectionButtons();
-  document.title=regionTitles[index]+"公車起訖圖";
-  for(const button of byId("region-labels").children)
-    button.setAttribute("aria-pressed",Number(button.dataset.region)===index);
-  syncCompactControls();
-}
-
-function updateFlowThreshold() {
-  const threshold=Number(byId("min-flow").value);
-  const aboveThreshold=edges.filter(edge=>edge.n>=threshold);
-  const focused=stationSelection?.links || selected?.heatPair?.links;
-  const activeEdge=selected?.edge;
-  shownEdges=focused || activeEdge ? edges.filter(edge=>edge.n>=threshold || focused?.has(edge) || edge===activeEdge) : aboveThreshold;
-  const included=stationSelection ? "含所選站點連線" : selected?.heatPair ? "含熱圖所選站對" : "含所選連線";
-  byId("flow-value").textContent=format.format(threshold)+" 人次";
-  byId("flow-value").setAttribute("aria-label","編輯連線最低人次："+threshold);
-  byId("mobile-flow-value").textContent=threshold;
-  byId("mobile-flow-toggle").setAttribute("aria-label",`連線最低人次 ${threshold}，點按切換至 ${nextFlowPreset(threshold)} 人次`);
-  byId("flow-count").textContent=shownEdges.length ?
-    "顯示 "+format.format(shownEdges.length)+"／"+format.format(edges.length)+" 條連線"+
-      (shownEdges.length>aboveThreshold.length ? `（${included}）` : "") :
-    edges.length ? "有搭乘紀錄，起訖人次均低於目前門檻。" : "此範圍無可辨識連線";
-  const lower=byId("lower-flow");
-  lower.hidden=!!shownEdges.length || !edges.length;
-  if(!lower.hidden) lower.textContent=byId("route").value==="105" ? "顯示全部歸類連線" :
-    `降至 ${format.format(edges.at(-1).n)} 人次`;
-  syncCompactControls();
+function reposition(anchor, update, target=anchor) {
+  const ground = unproject(anchor);
+  update();
+  const next = unproject(target);
+  camera.x += ground[0]-next[0];
+  camera.y += ground[1]-next[1];
   invalidate();
 }
 
-function renderRouteStopList() {
-  const pattern=stopPatterns[Number(byId("route-stop-pattern").value)];
-  const list=byId("route-stop-list");
-  list.replaceChildren();
-  if(!pattern) return;
-  for(const [number,id] of pattern.stops){
-    const station=data.routeStopNodes[id];
-    const row=document.createElement("li");
-    row.value=number;
-    if(station.p){
-      const button=document.createElement("button");
-      button.type="button";
-      button.dataset.stopId=id;
-      button.textContent=station.name;
-      row.append(button);
-    }else row.textContent=station.name+"（站位待確認）";
-    list.append(row);
-  }
+function middle() { return [camera.w/2,camera.h/2]; }
+function clamp(value,min,max) { return Math.min(max,Math.max(min,value)); }
+function zoom(ratio,anchor=middle()) {
+  reposition(anchor, () => { camera.scale = clamp(camera.scale*ratio,.003,.6); });
 }
 
-function updateRouteStops(routes, period) {
-  const selectPattern=byId("route-stop-pattern");
-  const previous=stopPatterns[Number(selectPattern.value)];
-  stopPatterns=routes.flatMap(route=>periodStopPatterns(route,period)
-    .map(pattern=>({...pattern,route})));
-  const ids=new Set(stopPatterns.flatMap(pattern=>pattern.stops.map(([,id])=>id)));
-  routeStopPoints=new Map([...ids].flatMap(id=>{
-    const stop=data.routeStopNodes[id];
-    return stop.p ? [[id,{...stop,routeStopId:id}]] : [];
-  }));
-  const details=byId("route-stops");
-  details.hidden=!routes.length;
-  byId("route-stop-key").hidden=!routeStopPoints.size;
-  const text=byId("route-stop-source");
-  if(!routes.length){details.open=false;return;}
-  const legacy=stopPatterns.some(pattern=>pattern.era);
-  const current=stopPatterns.some(pattern=>!pattern.era);
-  const unmapped=ids.size-routeStopPoints.size;
-  text.textContent=[current?"現行站序採 2026/10/29 路網。":"",
-    legacy?"舊線站序來自票證可辨識的停靠紀錄，可能少於完整班表。":"",
-    unmapped?`${format.format(unmapped)} 個站牌待確認位置。`:""].filter(Boolean).join("");
-  byId("route-stop-summary").textContent=ids.size ? `沿途站牌（${format.format(ids.size)} 個站牌）` : "沿途站牌";
-  selectPattern.replaceChildren(...(stopPatterns.length ? stopPatterns.map((pattern,index)=>option(index,
-    routes.length>1 && !pattern.era ? `${pattern.route}｜${pattern.label}` : pattern.label)) : [option("","本期無可辨識站序")]));
-  selectPattern.disabled=!stopPatterns.length;
-  const match=stopPatterns.findIndex(pattern=>pattern.route===previous?.route && pattern.label===previous.label);
-  if(match>=0) selectPattern.value=match;
-  renderRouteStopList();
+function fit(points) {
+  const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+  camera.x = (Math.min(...xs)+Math.max(...xs))/2;
+  camera.y = (Math.min(...ys)+Math.max(...ys))/2;
+  const projected = points.map(p => project(p));
+  const ratio = Math.max(...projected.map(([x,y]) => Math.max(
+    Math.abs(x-camera.w/2)/(camera.w*.37),
+    Math.abs(y-camera.h/2)/(camera.h*.34),
+  )));
+  camera.scale = clamp(camera.scale/Math.max(ratio,.001),.003,.19);
+  invalidate();
 }
 
-function periodStopPatterns(route, period) {
-  return (data.routeStopPatterns?.[route]||[]).filter(pattern=>
-    !pattern.era || (pattern.era==="before" ? period.first<="2026-03" : period.last>="2026-03"));
+function chooseView(view) {
+  const preset = cityViews[view];
+  if (preset) {
+    [camera.x,camera.y] = preset;
+    camera.scale = Math.min(camera.w,camera.h)/preset[2];
+  } else {
+    fit(stations.map(station => station.p));
+  }
+  invalidate();
 }
 
-function routeAvailableDuring(route,period) {
-  if(route==="107") return period.last>="2026-03";
-  if(route==="舊1") return period.first<="2025-08";
-  if(route==="101") return period.last>="2025-08";
-  return true;
+function changeScope(view, writeHash=false) {
+  if (!Object.hasOwn(scopeNames,view)) return;
+  if (touchRotate) setTouchRotate(false);
+  if (rotationAnchor) setRotationAnchor(null);
+  if (state.view!==view) {
+    state.view = view;
+    clearSelection();
+  }
+  if (writeHash && location.hash!=="#"+view) {
+    const url = new URL(location.href);
+    url.hash = view;
+    history.pushState(null,"",url.href);
+  }
+  for (const button of document.querySelectorAll("[data-view]")) {
+    button.setAttribute("aria-pressed",button.dataset.view===view);
+  }
+  byId("directions").hidden = view==="city";
+  updateScopeNote();
+  camera.angle = 0;
+  chooseView(view);
 }
 
-function resetData(rebuildRoutes, preserveView=false) {
-  cancelCameraMotion();
-  const previousSelection = preserveView ? selected : null;
-  const previousLink = preserveView ? trackedLink : null;
-  const direction=directionsByRegion[region];
-  const regionalRecords = regionLinks[region] || (regionLinks[region]=combinedLinks());
-  const records = region===0 ? baseDirectionalLinks[direction] : region===2 && direction!=="both" ? regionalRecords.filter(({a,b})=>
-    direction==="out" ? railStationIds.has(a) && !railStationIds.has(b) :
-      !railStationIds.has(a) && railStationIds.has(b)) : regionalRecords;
-  const period=periods.get(byId("month").value) || defaultYear;
-  syncMobileMonth(period);
-  const three=routePeriod(routeReforms.three,period);
-  const five=routePeriod(routeReforms.five,period);
-  const two=routePeriod(secondRouteReform,period);
-  const countFor=edge=>periodCount(edge.monthly,period);
-  const availableRoutes=new Set(records.filter(e=>countFor(e)>0).map(e=>e.r));
-  const availableBoardRoutes=new Set(regionalBoardRecords(data.boardOnly).filter(e=>periodCount(e.monthly,period)>0).map(e=>e.r));
-  const hasAssigned105=assigned105.some(e=>countFor(e)>0);
-  byId("period-label").textContent=period.year ? `${period.first.replace("-","/")}/01 – ${period.last.replace("-","/")}/31` :
-    period.first.replace("-"," 年 ")+" 月";
-  if (rebuildRoutes) {
-    const control=byId("route");
-    const previous=preserveView ? control.value : "";
-    const routes = [...new Set([...records.map(e=>e.r),...(region ? data.railRouteNames : [])])]
-      .sort((a,b)=>a.localeCompare(b,"zh-Hant",{numeric:true}));
-    const groupedRoutes=new Set(["102","舊2","103","舊3",routeReforms.five.before,...routeReforms.five.after]);
-    const otherRoutes=routes.filter(r=>!groupedRoutes.has(r) && routeAvailableDuring(r,period));
-    const routeOption=r=>option(r,availableRoutes.has(r) ? r : availableBoardRoutes.has(r) ? r+"（僅有上車）" :
-      region ? r+"（無可辨識票證）" : r);
-    const reformOptions=[
-      ...(region ? [option("102",two.before && two.after ? "舊 2 路／102 路" : two.before ?
-        "舊 2 路（改制前）" : "102 路（改制後）"+(availableRoutes.has("102")?"":" · 無可辨識票證"))] : []),
-      option("103",three.before && three.after ? "舊 3 路／103 路" : three.before ?
-        "舊 3 路（改制前）" : "103 路（改制後）"),
-      option("former-five",five.before && five.after ? "舊 5 路／105、25 路" : five.before ?
-        "舊 5 路（改制前）" : "105、25 路（改制後）"),
-      ...(five.after?routeReforms.five.after.map(r=>option(r,r==="105" && hasAssigned105 ? "105（歸類資料）" :
-        availableRoutes.has(r) ? r : r+"（票證缺值）")):[]),
-    ];
-    control.replaceChildren(option("", "全部路線"), ...reformOptions, ...otherRoutes.map(routeOption));
-    const next=!five.after && routeReforms.five.after.includes(previous) ? "former-five" : previous;
-    if(Array.from(control.options).some(item=>item.value===next)) control.value=next;
-  }
-  const route = byId("route").value;
-  selectedRouteShape=(route!=="103" || three.after) && (route!=="102" || two.after) ?
-    (region ? regionalRouteShapes : routeShapes).find(shape=>shape.name===route) || null : null;
-  byId("route-key").hidden=!selectedRouteShape;
-  if(selectedRouteShape){
-    byId("route-swatch").style.setProperty("--route-color",selectedRouteShape.color);
-    byId("route-swatch").style.opacity=routeOpacity;
-    byId("route-key-label").textContent=selectedRouteShape.name+" 現行路線 · "+format.format(routeOpacity*100)+"% 不透明度";
-    byId("route-key").title=data.routeShapesSource;
-  }
-  const familyRoutes = route==="103" ? three.ids : route==="former-five" ? five.ids : route==="102" ? two.ids : null;
-  updateRouteStops(route ? familyRoutes || [route] : [], period);
-  const applicable = new Set([...three.ids,...five.ids,...two.ids]);
-  const reformIds = new Set([...Object.values(routeReforms),secondRouteReform].flatMap(r=>[r.before,...r.after]));
-  const routeRecords = (route==="105" ? [...records,...assigned105] : records).filter(e=>(!reformIds.has(e.r) || applicable.has(e.r)) &&
-    (!route || (familyRoutes ? familyRoutes.includes(e.r) : e.r===route)));
-  edges = routeRecords.filter(e=>countFor(e)>0).map(e=>({...e,n:countFor(e)})).sort((a,b)=>a.n-b.n);
-  const starts = new Map(), ends = new Map();
-  for (const e of edges) {
-    starts.set(e.a,(starts.get(e.a)||0)+e.n);
-    ends.set(e.b,(ends.get(e.b)||0)+e.n);
-  }
-  points = [...new Set([...starts.keys(), ...ends.keys()])].map(id=>({
-    ...data.nodes[id], out: starts.get(id)||0, in: ends.get(id)||0
-  }));
-  const unique = (values) => new Set(values).size;
-  const total = edges.reduce((a,b)=>a+b.n,0);
-  const hasBoardOnly=updateBoardOnly(period,route,familyRoutes);
-  const overviewRoutes=route ? familyRoutes || [route] : [
-    ...(region!==2 ? baseOverviewRoutes : []),...(region ? data.railRouteNames || [] : []),...availableRoutes
-  ].filter(name=>(!reformIds.has(name) || applicable.has(name)) && routeAvailableDuring(name,period));
-  updateOverview(overviewRoutes,period);
-  const lacksOldThree = !region && three.before && (!route || route==="103") && !availableRoutes.has("舊3");
-  const lacksNewFive = five.after && (!route || route==="former-five" || routeReforms.five.after.includes(route));
-  const missing = !edges.length && !!route && (region || lacksOldThree || lacksNewFive);
-  const notices=[];
-  if(lacksOldThree) notices.push("舊 3 缺可辨識的計畫區票證");
-  if(lacksNewFive){
-    const missingCodes=routeReforms.five.after.filter(r=>!availableRoutes.has(r) && !(r==="105" && hasAssigned105) &&
-      (!route || route==="former-five" || route===r));
-    if(missingCodes.length) notices.push(missingCodes.join("、")+" 無可辨識票證");
-    if(hasAssigned105 && route!=="105") notices.push("105 歸類資料可從路線清單查看");
-  }
-  const reformStatus=byId("reform-status");
-  reformStatus.textContent=
-    [region && two.before && two.after && (!route || route==="102") ? secondRouteReform.label : "",
-     three.before && three.after ? routeReforms.three.label : "",
-     five.before && five.after ? routeReforms.five.label : "",...notices].filter(Boolean).join("。");
-  reformStatus.hidden=!reformStatus.textContent;
-  byId("totals").textContent = missing ? hasBoardOnly ? "起訖資料缺值" : "票證資料缺值" :
-    format.format(total) + " " + (route==="105" ? "歸類人次" : directionUnits[direction] || "公車旅次");
-  byId("summary").textContent = edges.length ? format.format(starts.size) + " 個上車站牌・" +
-    format.format(ends.size) + " 個下車站牌・" + format.format(unique(edges.map(e=>e.a+"/"+e.b))) + " 組起訖" :
-    hasBoardOnly ? "本期間有上車資料，下車端缺資料。" : "本期間無可辨識的公車起訖紀錄";
-  updateRailScope(period,route);
-  for(const [field,{side}] of Object.entries(stationFields)){
-    groupStations(field,side);
-    renderStationOptions(field,preserveView ? byId(field).value : "");
-  }
-  let matched = null;
-  const link=previousLink ? resolveTrackedLink(previousLink,period) : null;
-  if(link){
-    if(link.edge) matched={edge:link.edge};
-  }else if(previousSelection?.boardingOnly){
-    matched=boardingSelection(boardOnlyGroups.get(previousSelection.key));
-  }else if(previousSelection?.field){
-    matched=stationGroups[previousSelection.field].get(previousSelection.key) || null;
-  }else if(previousSelection?.routeStopId){
-    matched=routeStopPoints.get(previousSelection.routeStopId) || null;
-  }else if(previousSelection?.id){
-    matched=points.find(point=>point.id===previousSelection.id) ||
-      points.find(point=>nearbySameStation(point,previousSelection)) || null;
-  }
-  byId("tip").hidden=true;
-  select(matched,Boolean(link));
-  if(link) showMobileLink(link.edge || {r:link.route,n:0,m:0});
-  if(!preserveView) fit();
+function scopeFromHash() {
+  const hash = location.hash.slice(1);
+  if (hash==="combined") return "city";
+  return Object.hasOwn(scopeNames,hash) ? hash : "base";
 }
 
-function fit() {
-  if(!view.w || !view.h) return;
-  if(region && !points.length && !routeStopPoints.size){setRegionCamera();return;}
-  const within = points.filter(p=>Math.hypot(...p.p)<13200);
-  const fitted = routeStopPoints.size ? [...routeStopPoints.values()] :
-    within.length ? within : points.length ? points : referencePoints;
-  fitPoints(fitted,"市區近看");
-}
-
-function fitPoints(fitted, label) {
-  cancelCameraMotion();
-  const xs = fitted.map(p=>p.p[0]), ys = fitted.map(p=>p.p[1]);
-  view.x = (Math.min(...xs)+Math.max(...xs))/2;
-  view.y = (Math.min(...ys)+Math.max(...ys))/2;
-  view.scale = 1;
-  const screen = fitted.map(p=>projected(p.p));
-  const spread = [[0,view.w],[1,view.h]].map(([i,size])=>
-    Math.max(...screen.map(p=>Math.abs(p[i]-(i===0?view.w*.5:view.h*.53))))/view.scale/size);
-  view.scale = Math.min(0.28, 0.39 / Math.max(...spread,0.000001));
-  byId("view-name").textContent=label;
-  invalidate(true);
+function updateScopeNote() {
+  const view = state.view;
+  const direction = directions[view];
+  const scope = scopeStations.get(view);
+  const label = view==="base" ? "計畫區界線內及界外 500 公尺" : "臺南車站中心 500 公尺內";
+  const condition = {out:"從範圍內站點借車",in:"在範圍內站點還車",both:"借或還任一端在範圍內，每趟計一次"};
+  byId("scope-note").textContent = scope ? label+"（"+fmt(scope.size)+" 站）。"+condition[direction]+"。" : "全臺南可定位的 YouBike 借還旅次。";
+  for (const button of byId("directions").children) {
+    button.setAttribute("aria-pressed",button.dataset.direction===direction);
+  }
 }
 
 function resize() {
-  const r = map.getBoundingClientRect();
-  if(view.w!==r.width || view.h!==r.height) cancelCameraMotion();
-  view.w=r.width; view.h=r.height; view.pixel=Math.min(window.devicePixelRatio||1,2);
-  if(!view.scale && view.w && view.h) setRegionCamera();
-  canvas.width=base.width=Math.round(r.width*view.pixel);
-  canvas.height=base.height=Math.round(r.height*view.pixel);
-  ctx.setTransform(view.pixel,0,0,view.pixel,0,0);
-  bg.setTransform(view.pixel,0,0,view.pixel,0,0);
-  if(view.scale) invalidate(true);
-}
-
-function groundPath(paths) {
-  let cached=groundPaths.get(paths);
-  if(cached) return cached;
-  cached=new Path2D();
-  for(const path of paths){
-    cached.moveTo(path[0],path[1]);
-    for(let i=2;i<path.length;i+=2) cached.lineTo(path[i],path[i+1]);
+  const bounds = byId("stage").getBoundingClientRect();
+  camera.w = bounds.width;
+  camera.h = bounds.height;
+  camera.pixel = Math.min(devicePixelRatio || 1,2);
+  canvas.width = Math.round(camera.w*camera.pixel);
+  canvas.height = Math.round(camera.h*camera.pixel);
+  if (!camera.scale && camera.w && camera.h) {
+    camera.scale = .02;
+    chooseView(state.view);
   }
-  groundPaths.set(paths,cached);
-  return cached;
+  invalidate();
 }
 
-function groundTransform(pixel) {
-  const [ox,oy]=projected([0,0]);
-  const scale=view.scale*pixel,c=Math.cos(view.a),s=Math.sin(view.a),tilt=Math.cos(view.pitch);
-  return [scale*c,-scale*s*tilt,-scale*s,-scale*c*tilt,ox*pixel,oy*pixel];
+function groundTransform() {
+  const [x,y] = project([0,0]);
+  const c = Math.cos(camera.angle), s = Math.sin(camera.angle);
+  const z = camera.scale*camera.pixel, tilt = Math.cos(camera.pitch);
+  ctx.setTransform(z*c,-z*s*tilt,-z*s,-z*c*tilt,x*camera.pixel,y*camera.pixel);
 }
 
-function strokes(paths, color, width, dash=[]) {
-  bg.strokeStyle=color;
-  bg.lineWidth=width/view.scale;
-  bg.setLineDash(dash.map(length=>length/view.scale));
-  bg.stroke(groundPath(paths));
-  bg.setLineDash([]);
+function stroke(path,color,width,dash=[]) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width/camera.scale;
+  ctx.setLineDash(dash.map(length => length/camera.scale));
+  ctx.stroke(path);
+  ctx.setLineDash([]);
 }
 
-function groundAreas(paths, color) {
-  bg.fillStyle=color;
-  bg.fill(groundPath(paths));
+function visiblePoint([x,y], padding=0) {
+  return x > -padding && y > -padding && x < camera.w+padding && y < camera.h+padding;
 }
 
 function drawBase() {
-  bg.setTransform(view.pixel,0,0,view.pixel,0,0);
-  const wash=bg.createRadialGradient(view.w*.57,view.h*.55,35,view.w*.57,view.h*.55,Math.max(view.w,view.h)*.68);
-  wash.addColorStop(0,"#182024"); wash.addColorStop(1,"#0c1113");
-  bg.fillStyle=wash; bg.fillRect(0,0,view.w,view.h);
-  bg.lineJoin="round"; bg.lineCap="round";
-  // Transform the cached, ground-coordinate paths together. Only the camera
-  // changes when panning, rotating or zooming.
-  bg.save();
-  bg.setTransform(...groundTransform(view.pixel));
-  if(data.osm){
-    const osm=data.osm;
-    groundAreas(osm.parks,"#172322");
-    groundAreas(osm.water,"#13252e");
-    if(view.scale>.075) groundAreas(osm.buildings,"#25292a");
-    strokes(osm.rivers,"#253c47",view.scale>.045?1.85:.85);
-    if(view.scale>.022) strokes(osm.minor,"#272d2f",view.scale>.08?.95:.65);
-    strokes(osm.streets,"#373e41",view.scale>.035?1.35:.6);
-    strokes(osm.main,"#4b5152",view.scale>.035?2.1:1.05);
-    strokes(osm.rail,"#50565a",.9,[2,4]);
-  } else {
-    if(view.scale>.016) strokes(data.secondary,"#2b3536",.82);
-    strokes(data.primary,"#323b3c",view.scale>.04?1.35:.85);
-    strokes(data.districts,"#57727488",.85,[3,5]);
-    strokes(data.rail,"#78888770",1.05,[2,4]);
-  }
-  if(region!==2) strokes(data.area,"#9cf2db9e",1.4,[5,3]);
-  bg.restore();
-  if(!data.osm){
-    bg.fillStyle="#a7bbb78c"; bg.font='13px "Microsoft JhengHei",sans-serif'; bg.textAlign="center";
-    for(const [name,p] of data.districtNames) bg.fillText(name,...projected(p));
-  }
-  bg.fillStyle="#b2dad0"; bg.font='12px "Microsoft JhengHei",sans-serif';bg.textAlign="center";
-  if(region!==2){
-    const site=projected([0,0]);
-    bg.fillText("計畫區",site[0],site[1]+19);
-  }
-}
-
-function color(m, alpha) {
-  const i=palette.findIndex(([distance])=>distance>m);
-  if(i<0) return `rgba(${palette.at(-1)[1]},${alpha})`;
-  const [a,one]=palette[i-1], [b,two]=palette[i], fraction=(m-a)/(b-a);
-  const channels=one.map((v,j)=>Math.round(v+(two[j]-v)*fraction));
-  return `rgba(${channels},${alpha})`;
-}
-
-function arc(edge) {
-  const a=data.nodes[edge.a].p, b=data.nodes[edge.b].p;
-  const height=Math.min(3400,Math.max(edge.m*.34,15));
-  const steps=edge.m>4500?38:22;
-  const path=[];
-  for(let i=0;i<=steps;i++) {
-    const t=i/steps, z=4*height*t*(1-t);
-    path.push(projected([a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t],z));
-  }
-  return path;
-}
-
-function updateOverview(routes,period) {
-  const names=[...new Set(routes)];
-  const stopLocations=new Map();
-  function addStop(position, activity=0){
-    if(!position) return;
-    const key=position.join(",");
-    const previous=stopLocations.get(key);
-    if(!previous || activity>previous.activity) stopLocations.set(key,{position,activity});
-  }
-  for(const name of names){
-    for(const pattern of periodStopPatterns(name,period)){
-      for(const [,id] of pattern.stops) addStop(data.routeStopNodes[id]?.p);
-    }
-  }
-  for(const group of boardOnlyGroups.values()){
-    for(const id of group.ids) addStop(data.nodes[id]?.p,1);
-  }
-  for(const point of points) addStop(point.p,point.in ? 2 : 1);
-  overviewContent={stops:[...stopLocations.values()].sort((a,b)=>a.activity-b.activity),
-    shapes:names.map(name=>stationRouteShape(name,period)).filter(Boolean)};
-  overviewDirty=true;
-}
-
-function renderOverview() {
-  const {width,height}=overviewSize;
-  overviewCanvas.width=Math.round(width*view.pixel);
-  overviewCanvas.height=Math.round(height*view.pixel);
-  const mini=overviewContext;
-  mini.setTransform(overviewCanvas.width/width,0,0,overviewCanvas.height/height,0,0);
-  const {stops,shapes}=overviewContent;
-  let xmin=Infinity,xmax=-Infinity,ymin=Infinity,ymax=-Infinity;
-  function extend(x,y){
-    xmin=Math.min(xmin,x);xmax=Math.max(xmax,x);
-    ymin=Math.min(ymin,y);ymax=Math.max(ymax,y);
-  }
-  for(const {position} of stops) extend(...position);
-  for(const {paths} of shapes){
-    for(const path of paths) for(let index=0;index<path.length;index+=2) extend(path[index],path[index+1]);
-  }
-  const scale=Math.min((width-26)/Math.max(100,xmax-xmin),(height-57)/Math.max(100,ymax-ymin));
-  const x0=width/2-(xmin+xmax)/2*scale,y0=(height+5)/2+(ymin+ymax)/2*scale;
-  const matrix=new DOMMatrix([scale,0,0,-scale,x0,y0]);
-  function trace(paths){
-    const path=new Path2D();
-    path.addPath(groundPath(paths),matrix);
-    mini.stroke(path);
-  }
-  mini.fillStyle="#10191def";mini.strokeStyle="#4e6869";mini.lineWidth=1;
-  mini.beginPath();mini.roundRect(.5,.5,width-1,height-1,9);mini.fill();mini.stroke();
-  mini.save();mini.beginPath();mini.rect(8,25,width-16,height-49);mini.clip();
-  mini.strokeStyle="#395356";mini.lineWidth=.5;
-  trace(data.districts);
-  mini.lineCap="round";mini.lineJoin="round";
-  mini.globalAlpha=.78;mini.lineWidth=1.05;
-  for(const shape of shapes){
-    mini.strokeStyle=shape.color;
-    mini.setLineDash(shape.approximate ? [3,2] : []);
-    trace(shape.paths);
-  }
-  mini.globalAlpha=1;
-  mini.strokeStyle="#10191d";mini.lineWidth=.55;
-  for(const {position:[x,y],activity} of stops){
-    mini.fillStyle=activity===2 ? "#ffda83" : activity===1 ? "#66ded2" : "#a1afb2";
-    mini.beginPath();mini.arc(x0+x*scale,y0-y*scale,activity ? 1.4 : stops.length>500 ? .9 : 1.25,0,Math.PI*2);
-    mini.fill();mini.stroke();
-  }
-  mini.restore();
-  mini.font='12px "Microsoft JhengHei",sans-serif';mini.fillStyle="#c3dad7";
-  mini.fillText("全部站牌位置",12,18);
-  mini.font='10px "Microsoft JhengHei",sans-serif';mini.fillStyle="#a1afb2";
-  mini.fillText("灰點 · 本期無搭乘紀錄",12,height-8);
-  if(shapes.length===1){
-    mini.textAlign="right";mini.fillStyle=shapes[0].color;
-    mini.fillText(routeDisplayName(shapes[0].name),width-11,18,48);
-  }
-  overviewDirty=false;
-}
-
-function overview() {
-  if(view.w<510 || view.h<420 || (!overviewContent.stops.length && !overviewContent.shapes.length)) return;
-  const {width,height}=overviewSize;
-  if(overviewDirty || overviewCanvas.width!==Math.round(width*view.pixel)) renderOverview();
-  ctx.drawImage(overviewCanvas,view.w-width-21,view.h-height-42,width,height);
-}
-
-function drawRouteShapes(){
-  const shapes=stationSelection?.links.size ? stationSelection.shapes : selectedRouteShape ? [selectedRouteShape] : [];
-  if(!shapes.length) return;
-  if(routeCanvas.width!==canvas.width || routeCanvas.height!==canvas.height){
-    routeCanvas.width=canvas.width;
-    routeCanvas.height=canvas.height;
-  }
-  routeContext.setTransform(view.pixel,0,0,view.pixel,0,0);
-  routeContext.clearRect(0,0,view.w+1,view.h+1);
-  routeContext.lineCap="round";
-  routeContext.lineJoin="round";
-  const matrix=new DOMMatrix(groundTransform(1));
-  for(const shape of shapes){
-    const path=new Path2D();
-    path.addPath(groundPath(shape.paths),matrix);
-    routeContext.setLineDash(shape.approximate ? [9,6] : []);
-    routeContext.lineWidth=8.5;
-    routeContext.strokeStyle="#10171d";
-    routeContext.stroke(path);
-    routeContext.lineWidth=5.8;
-    routeContext.strokeStyle=shape.color;
-    routeContext.stroke(path);
-  }
-  routeContext.setLineDash([]);
+  ctx.fillStyle = "#10191d";
+  ctx.fillRect(0,0,camera.w,camera.h);
   ctx.save();
-  ctx.globalAlpha=routeOpacity;
-  ctx.drawImage(routeCanvas,0,0,view.w,view.h);
+  groundTransform();
+  ctx.fillStyle = "#182527";
+  ctx.fill(geometry.districts,"evenodd");
+  const streetMap = geometry.osm;
+  if (streetMap) {
+    ctx.fillStyle = "#142932";
+    ctx.fill(streetMap.water,"evenodd");
+    if (camera.scale>.022) {
+      ctx.fillStyle = "#1d302b";
+      ctx.fill(streetMap.parks,"evenodd");
+      stroke(streetMap.minor,"#28363a",camera.scale>.055 ? .88 : .58);
+    }
+    if (camera.scale>.075) {
+      ctx.fillStyle = "#272f30";
+      ctx.fill(streetMap.buildings,"evenodd");
+    }
+    stroke(streetMap.rivers,"#294550",camera.scale>.035 ? 1.4 : .82);
+    stroke(streetMap.streets,"#35454a",camera.scale>.035 ? 1.22 : .63);
+    stroke(streetMap.main,"#4a585b",camera.scale>.035 ? 1.75 : .85);
+    stroke(streetMap.rail,"#637276",.85,[2,4]);
+  } else {
+    stroke(geometry.roads,"#2d3b3d",camera.scale>.045 ? 1.1 : .65);
+    stroke(geometry.rail,"#667578",.8,[2,4]);
+    stroke(geometry.hsrail,"#526267",.8,[5,4]);
+  }
+  stroke(geometry.districts,"#4a6260",.7,[3,5]);
+  ctx.fillStyle = "#4caa8736";
+  ctx.fill(geometry.site,"evenodd");
+  stroke(geometry.site,"#9cefd4",2,[6,3]);
+  hitPaths = [];
+  if (byId("paths").checked) {
+    for (const route of geometry.routes) {
+      const active = route.name===state.route || state.selected?.route===route;
+      stroke(route.shape,active ? "#ead7ff" : state.route ? "#8e79a460" : "#c5a7ff",
+        active ? 2.7 : 1.4,[5,3]);
+      hitPaths.push(route);
+    }
+  }
   ctx.restore();
+  ctx.fillStyle = "#91ada78f";
+  ctx.font = '13px "Microsoft JhengHei",sans-serif';
+  ctx.textAlign = "center";
+  for (const [name,p] of geometry.labels) {
+    const screen = project(p);
+    if (visiblePoint(screen)) ctx.fillText(name,...screen);
+  }
+  const label = project(geometry.siteLabel);
+  if (visiblePoint(label)) {
+    ctx.font = 'bold 13px "Microsoft JhengHei",sans-serif';
+    ctx.strokeStyle = "#122025";
+    ctx.lineWidth = 3.5;
+    ctx.strokeText("計畫區",label[0],label[1]-9);
+    ctx.fillStyle = "#bafbe6";
+    ctx.fillText("計畫區",label[0],label[1]-9);
+  }
 }
 
-function draw(time) {
-  lastFrame=null;
-  if(cameraMotion){advanceCameraMotion(time);baseDirty=true;}
-  if(baseDirty){drawBase();baseDirty=false;}
-  ctx.drawImage(base,0,0,view.w,view.h);
-  ctx.lineCap="round"; ctx.lineJoin="round";
-  visibleLines=[]; visiblePoints=[];
-  if(stationSelection?.links.size) drawRouteShapes();
-  for(const edge of shownEdges) {
-    const path=arc(edge);
-    const active=selected?.edge===edge || stationSelection?.links.has(edge) || selected?.heatPair?.links.has(edge);
-    const alpha=selected?(active ? .97 : .14):Math.min(.67,.29+Math.log10(edge.n+1)*.10);
-    const width=(active?1.5:0)+.85+Math.log10(edge.n+1)*.62;
-    ctx.lineWidth=width;
-    path.slice(1).forEach((p,i)=>{
-      ctx.strokeStyle=color(edge.m*(i+.5)/(path.length-1),alpha);
-      ctx.beginPath();ctx.moveTo(...path[i]);ctx.lineTo(...p);ctx.stroke();
-    });
-    visibleLines.push({edge,path});
+function arcColor(metres) {
+  const index = arcPalette.findIndex(([distance]) => distance>metres);
+  if (index<0) return "rgb("+arcPalette.at(-1)[1]+")";
+  const [a,start] = arcPalette[index-1], [b,end] = arcPalette[index];
+  const fraction = (metres-a)/(b-a);
+  return "rgb("+start.map((value,i) => Math.round(value+(end[i]-value)*fraction))+")";
+}
+
+function arcStyle(edge) {
+  if (arcStyleCache.has(edge)) return arcStyleCache.get(edge);
+  const from = stations[edge.a].p, to = stations[edge.b].p;
+  const metres = Math.hypot(to[0]-from[0],to[1]-from[1]);
+  const height = Math.min(3400,Math.max(metres*.34,15));
+  const steps = metres>4500 ? 38 : 22;
+  const colours = Array.from({length:steps},(_,i) => arcColor(metres*(i+.5)/steps));
+  const style = {height,steps,colours,from,to};
+  arcStyleCache.set(edge,style);
+  return style;
+}
+
+function loopClass(count) {
+  return state.loopClasses.findLast(entry => count>=entry.minimum);
+}
+
+function buildLoopLegend() {
+  const classes = state.loopClasses;
+  byId("loop-scale-items").replaceChildren(...classes.map(({minimum,metres,colour},index) => {
+    const next = classes[index+1];
+    const range = next ? fmt(minimum)+"–"+fmt(next.minimum-1)+" 筆" : fmt(minimum)+" 筆以上";
+    const entry = node("span");
+    const ring = node("i");
+    ring.setAttribute("aria-hidden","true");
+    ring.style.setProperty("--loop-color","rgb("+colour+")");
+    ring.style.setProperty("--loop-fill","rgba("+colour+",.18)");
+    entry.append(ring,document.createTextNode(range+" · "+fmt(metres)+" m"));
+    return entry;
+  }));
+}
+
+function drawLoop(edge,highlighted) {
+  const category = loopClass(edge.count);
+  if (!category) return;
+  const centre = project(stations[edge.a].p);
+  const radiusX = category.metres*camera.scale, radiusY = radiusX*Math.cos(camera.pitch);
+  if (centre[0]+radiusX<0 || centre[0]-radiusX>camera.w ||
+      centre[1]+radiusY<0 || centre[1]-radiusY>camera.h) return;
+  ctx.beginPath();
+  ctx.ellipse(...centre,radiusX,radiusY,0,0,2*Math.PI);
+  ctx.fillStyle = "rgba("+category.colour+","+(highlighted ? .22 : .095)+")";
+  ctx.fill();
+  ctx.strokeStyle = "rgba("+category.colour+","+(highlighted ? .94 : .52)+")";
+  ctx.lineWidth = highlighted ? 1.6 : .85;
+  ctx.stroke();
+  hitArcs.push({edge,centre,radiusX,radiusY});
+}
+
+function drawArc(edge, highlighted) {
+  const intensity = Math.log10(edge.count+1);
+  const alpha = state.selected ? (highlighted ? .97 : .14) : Math.min(.67,.29+intensity*.10);
+  const {height,steps,colours,from,to} = arcStyle(edge);
+  const hull = [project(from),project([(from[0]+to[0])/2,(from[1]+to[1])/2],2*height),project(to)];
+  const xs = hull.map(p => p[0]), ys = hull.map(p => p[1]);
+  const bounds = [Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)];
+  if (bounds[2]<-10 || bounds[0]>camera.w+10 || bounds[3]<-10 || bounds[1]>camera.h+10) return;
+  const path = [];
+  for (let i=0;i<=steps;i++) {
+    const t = i/steps, z = 4*height*t*(1-t);
+    path.push(project([from[0]+(to[0]-from[0])*t,from[1]+(to[1]-from[1])*t],z));
   }
-  if(!stationSelection?.links.size) drawRouteShapes();
-  visibleRouteStops=[];
-  for(const station of routeStopPoints.values()){
-    const [x,y]=projected(station.p);
-    if(x<0 || x>view.w || y<0 || y>view.h) continue;
-    const active=selected?.routeStopId===station.routeStopId;
-    ctx.beginPath();ctx.arc(x,y,active?5.5:3.2,0,Math.PI*2);
-    ctx.fillStyle=active?"#e9dcff":"#3e3652";ctx.strokeStyle="#d5c4fa";ctx.lineWidth=1.25;
-    ctx.fill();ctx.stroke();
-    visibleRouteStops.push({station,x,y});
-  }
-  const labels=byId("labels").checked;
-  const boxes=[];
-  const compact=compactMap.matches;
-  const compactStopRadius=1.2+2*Math.min(1,view.scale/.16);
-  for(const p of [...points].sort((a,b)=>(a.in?1:0)-(b.in?1:0))) {
-    const [x,y]=projected(p.p);
-    const active=stationSelection?.ids.has(p.id) || selected?.edge?.a===p.id || selected?.edge?.b===p.id ||
-      selected?.heatPair?.ids.has(p.id);
-    if(x<0||x>view.w||y<0||y>view.h) continue;
-    const radius=compact ? compactStopRadius : p.in ? 4.1 : 2.45;
-    const markerRadius=active ? Math.max(4.1,radius+2) : radius;
-    ctx.beginPath();ctx.arc(x,y,markerRadius,0,Math.PI*2);
-    ctx.fillStyle=p.in?"#ffda83":"#59dccc";ctx.strokeStyle="#101c1d";ctx.lineWidth=compact ? .7 : 1;
-    ctx.fill();ctx.stroke();
-    if(p.method!=="站牌代碼"){
-      const ringRadius=compact ? markerRadius+.8 : radius+2;
-      ctx.setLineDash([2,2]);ctx.strokeStyle="#dbefef";ctx.beginPath();ctx.arc(x,y,ringRadius,0,Math.PI*2);ctx.stroke();ctx.setLineDash([]);
+  ctx.globalAlpha = alpha;
+  ctx.lineWidth = (highlighted ? 1.5 : 0)+.85+intensity*.62;
+  ctx.beginPath();
+  ctx.moveTo(...path[0]);
+  ctx.strokeStyle = colours[0];
+  for (let i=1;i<=steps;i++) {
+    if (i>1 && colours[i-1]!==colours[i-2]) {
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(...path[i-1]);
+      ctx.strokeStyle = colours[i-1];
     }
-    visiblePoints.push({p,x,y});
+    ctx.lineTo(...path[i]);
   }
-  if(selected?.boardingOnly){
-    for(const pin of selected.ids){
-      const [x,y]=projected(data.nodes[pin].p);
-      ctx.beginPath();ctx.arc(x,y,8,0,Math.PI*2);
-      ctx.fillStyle="#e2a44840";ctx.strokeStyle="#ffe5ab";ctx.lineWidth=2;
-      ctx.fill();ctx.stroke();
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  hitArcs.push({edge,path,bounds});
+}
+
+function draw() {
+  frame = 0;
+  if (!camera.scale || !geometry) return;
+  ctx.setTransform(camera.pixel,0,0,camera.pixel,0,0);
+  ctx.lineJoin = ctx.lineCap = "round";
+  drawBase();
+  hitArcs = [];
+  hitPoints = [];
+  const held = state.busy ? null : state.selected?.edge;
+  const station = state.selected?.station?.id;
+  for (const edge of state.visible) {
+    if (edge.a===edge.b && edge!==held) drawLoop(edge,station===edge.a);
+  }
+  if (held && held.a===held.b && byId("show-loops").checked) drawLoop(held,true);
+  for (const edge of state.visible) {
+    if (edge.a!==edge.b && edge!==held) drawArc(edge,station===edge.a || station===edge.b);
+  }
+  if (held && held.a!==held.b && byId("show-links").checked) drawArc(held,true);
+  const chosen = new Set([endpoint(controls.rent.value),endpoint(controls.back.value),
+    held?.a,held?.b,state.selected?.station?.id]);
+  ctx.textAlign = "left";
+  ctx.font = '12px "Microsoft JhengHei",sans-serif';
+  for (const station of stations) {
+    const p = project(station.p);
+    if (!visiblePoint(p,8)) continue;
+    const active = chosen.has(station.id);
+    const scoped = scopeStations.get(state.view)?.has(station.id);
+    const radius = active ? 5 : scoped ? 3 : camera.scale>.04 ? 2.7 : 1.7;
+    ctx.fillStyle = active ? "#f9d277" : scoped ? "#182528" : "#b9e8df";
+    ctx.beginPath();
+    ctx.arc(...p,radius,0,2*Math.PI);
+    ctx.fill();
+    if (scoped && !active) {
+      ctx.strokeStyle = "#bfeee1";
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+    }
+    hitPoints.push({station,p});
+    if (active || (byId("labels").checked && camera.scale>.045)) {
+      ctx.strokeStyle = "#122025";
+      ctx.lineWidth = 3;
+      ctx.strokeText(station.name,p[0]+7,p[1]-5);
+      ctx.fillText(station.name,p[0]+7,p[1]-5);
     }
   }
-  ctx.textAlign="left";ctx.font='12px "Microsoft JhengHei",sans-serif';
-  const hubPoint=p=>region && railStationIds.has(p.id);
-  const ranked=[...visiblePoints].sort((a,b)=>Number(Boolean(hubPoint(b.p)))-Number(Boolean(hubPoint(a.p))) ||
-    (b.p.out+b.p.in)-(a.p.out+a.p.in));
-  for(const {p,x,y} of ranked) {
-    if(!(hubPoint(p)||stationSelection?.ids.has(p.id)||selected?.heatPair?.ids.has(p.id)||
-      labels||p.out>1300||p.in>2700)) continue;
-    const w=ctx.measureText(p.name).width, box=[x+7,y-15,x+w+13,y+1];
-    if(box[2]>view.w||box[1]<0||(!labels&&boxes.some(b=>b[0]<box[2]&&b[2]>box[0]&&b[1]<box[3]&&b[3]>box[1]))) continue;
-    boxes.push(box);ctx.lineWidth=3;ctx.strokeStyle="#11191c";ctx.fillStyle=p.in?"#ffe7aa":"#d5f1e6";
-    ctx.strokeText(p.name,x+9,y-3);ctx.fillText(p.name,x+9,y-3);
+  byId("north-arrow").style = "display:inline-block;transform:rotate("+(-camera.angle)+"rad)";
+  byId("tilt").setAttribute("aria-pressed",camera.pitch>.2);
+  const touchView = byId("touch-view");
+  const viewLabel = camera.pitch>.2 ? "2D" : "3D";
+  if (touchView.textContent!==viewLabel) {
+    touchView.textContent = viewLabel;
+    touchView.setAttribute("aria-label","切換至 "+viewLabel+" 視角");
   }
-  overview();
-  byId("north-arrow").style.transform=`rotate(${-view.a}rad)`;
-  const mobileTilt=byId("mobile-tilt");
-  const tilted=view.pitch>.01;
-  if(mobileTilt.getAttribute("aria-pressed")!==String(tilted)){
-    mobileTilt.setAttribute("aria-pressed",tilted);
-    mobileTilt.textContent=tilted ? "2D" : "3D";
-    mobileTilt.title=tilted ? "切換俯視" : "切換 3D 傾角";
-  }
-  byId("load-status").hidden=true;
-  if(cameraMotion) invalidate(true);
+  const target = 85/camera.scale;
+  const order = 10**Math.floor(Math.log10(target));
+  const length = (target/order >= 5 ? 5 : target/order >= 2 ? 2 : 1)*order;
+  byId("scale").style.width = length*camera.scale+"px";
+  byId("scale").textContent = length >= 1000 ? length/1000+" km" : length+" m";
 }
 
-function segmentDistance(x,y,a,b) {
-  const dx=b[0]-a[0],dy=b[1]-a[1], length=dx*dx+dy*dy;
-  const t=length?Math.max(0,Math.min(1,((x-a[0])*dx+(y-a[1])*dy)/length)):0;
-  return Math.hypot(x-a[0]-t*dx,y-a[1]-t*dy);
+function segmentDistance(p,a,b) {
+  const dx = b[0]-a[0], dy = b[1]-a[1];
+  const t = clamp(((p[0]-a[0])*dx+(p[1]-a[1])*dy)/(dx*dx+dy*dy || 1),0,1);
+  return Math.hypot(p[0]-a[0]-t*dx,p[1]-a[1]-t*dy);
 }
 
-function find(x,y,lineRadius=5) {
-  let best=8, hit=null;
-  for(const {p,x:px,y:py} of visiblePoints){
-    const gap=Math.hypot(x-px,y-py);
-    if(gap<best){best=gap;hit=p;}
+function nearSite(p,shape,rings,radius) {
+  if (ctx.isPointInPath(shape,...p,"evenodd")) return true;
+  return rings.some(ring => ring.some((point,index) =>
+    index>0 && segmentDistance(p,ring[index-1],point)<=radius));
+}
+
+function hit(p, tolerance) {
+  let candidate = null, best = tolerance;
+  function consider(distance, object) {
+    if (distance < best) { best = distance; candidate = object; }
   }
-  if(hit) return hit;
-  best=5;
-  for(const {station,x:px,y:py} of visibleRouteStops){
-    const gap=Math.hypot(x-px,y-py);
-    if(gap<best){best=gap;hit=station;}
+  for (const item of hitPoints) {
+    const distance = Math.hypot(p[0]-item.p[0],p[1]-item.p[1]);
+    if (distance<=2) consider(distance,item);
   }
-  if(hit) return hit;
-  best=lineRadius;
-  for(const {edge,path} of visibleLines){
-    for(let i=1;i<path.length;i++){
-      const gap=segmentDistance(x,y,path[i-1],path[i]);
-      if(gap<best){best=gap;hit={edge};}
+  if (candidate) return candidate;
+  let containingLoop = null;
+  for (const arc of hitArcs) {
+    if (!arc.centre) continue;
+    const [x,y] = arc.centre;
+    const relative = Math.hypot((p[0]-x)/arc.radiusX,(p[1]-y)/arc.radiusY);
+    const gap = Math.abs(relative-1)*Math.min(arc.radiusX,arc.radiusY);
+    if (gap<=1.25) consider(gap,arc);
+    if (relative<1 && (!containingLoop || arc.radiusX<containingLoop.radiusX)) containingLoop = arc;
+  }
+  if (candidate) return candidate;
+  for (const item of hitPoints) consider(Math.hypot(p[0]-item.p[0],p[1]-item.p[1]),item);
+  if (candidate) return candidate;
+  for (const arc of hitArcs) {
+    if (arc.centre) continue;
+    const {path,bounds:[xmin,ymin,xmax,ymax]} = arc;
+    if (p[0]<xmin-best || p[0]>xmax+best || p[1]<ymin-best || p[1]>ymax+best) continue;
+    for (let i=1;i<path.length;i++) {
+      consider(segmentDistance(p,path[i-1],path[i]),arc);
     }
   }
-  return hit;
-}
-
-function description(obj) {
-  if(obj.boardingOnly) return [obj.name,`${format.format(obj.count)} 人次未記錄下車站`];
-  if(obj.heatPair){
-    const {start,end,count,links}=obj.heatPair;
-    return [start+" → "+end,format.format(count)+" 人次 · "+format.format(links.size)+" 條連線"];
-  }
-  if(obj.routeStopId){
-    const routes=[...new Set(stopPatterns.filter(pattern=>pattern.stops.some(([,id])=>id===obj.routeStopId))
-      .map(pattern=>pattern.route))];
-    return [obj.name, "沿途站牌 · "+routes.join("、")];
-  }
-  if(obj.field){
-    return [obj.name, (obj.side==="out"?"上車 ":"下車 ")+format.format(obj.total)+" 人次"+
-      " · "+format.format(obj.members.length)+" 個站位"];
-  }
-  if(obj.edge) {
-    const e=obj.edge;
-    return [data.nodes[e.a].name+" → "+data.nodes[e.b].name,
-      e.r+" · "+format.format(e.n)+(e.g?" 歸類人次":" 人次")+" · "+(e.m/1000).toFixed(2)+" km"];
-  }
-  return [obj.name+" · "+obj.id,
-    "上車 "+format.format(obj.out)+" · 下車 "+format.format(obj.in)+
-    (obj.method==="站牌代碼"?"":" · "+obj.method+"（"+obj.reference+"）")];
-}
-
-function routeDisplayName(route) {
-  const name=route.replace(/（改制前）$/,"").replace(/^舊\s*(\d+)$/,"舊 $1");
-  return /^(?:舊 )?\d+(?:、\d+)*$/.test(name) ? name+" 路" : name;
-}
-
-function stationNames(station) {
-  return [station.name,station.reference].filter(Boolean).map(stationKey);
-}
-
-function nearbySameStation(a,b) {
-  return Math.hypot(a.p[0]-b.p[0],a.p[1]-b.p[1])<=120 &&
-    stationNames(a).some(name=>stationNames(b).includes(name));
-}
-
-function sameLinkStop(first,second) {
-  return first===second || nearbySameStation(data.nodes[first],data.nodes[second]);
-}
-
-function stationRouteShape(name,period) {
-  if(routeShapeByName.has(name)) return routeShapeByName.get(name);
-  if(!legacyRouteColors[name]) return null;
-  const paths=[];
-  for(const pattern of periodStopPatterns(name,period)){
-    let path=[];
-    for(const [,id] of pattern.stops){
-      const point=data.routeStopNodes[id].p;
-      if(point) path.push(...point);
-      else {
-        if(path.length>=4) paths.push(path);
-        path=[];
+  if (candidate) return candidate;
+  for (const route of hitPaths) {
+    const ground = unproject(p), pad = tolerance/(camera.scale*Math.cos(camera.pitch));
+    const [xmin,ymin,xmax,ymax] = route.bounds;
+    if (ground[0]<xmin-pad || ground[0]>xmax+pad || ground[1]<ymin-pad || ground[1]>ymax+pad) continue;
+    for (const path of route.paths) {
+      let last = project(path[0]);
+      for (const coord of path.slice(1)) {
+        const next = project(coord);
+        consider(segmentDistance(p,last,next),{route});
+        last = next;
       }
     }
-    if(path.length>=4) paths.push(path);
   }
-  return paths.length ? {name,paths,color:legacyRouteColors[name],approximate:true} : null;
+  return candidate || containingLoop;
 }
 
-function stationFocus(obj) {
-  if(!obj?.id && !obj?.field && !obj?.routeStopId) return null;
-  const ids=obj.ids || new Set(obj.routeStopId ? points.filter(point=>
-    point.id===obj.routeStopId || nearbySameStation(point,obj)).map(point=>point.id) : [obj.id]);
-  const links=new Set(edges.filter(edge=>obj.side==="out" ? ids.has(edge.a) : obj.side==="in" ? ids.has(edge.b) :
-    ids.has(edge.a) || ids.has(edge.b)));
-  const names=[...new Set([...links].map(edge=>edge.r))].sort((a,b)=>a.localeCompare(b,"zh-Hant",{numeric:true}));
-  const period=periods.get(monthSelect.value) || defaultYear;
-  const shapes=names.map(name=>stationRouteShape(name,period)).filter(Boolean);
-  return {ids,links,names,shapes};
-}
-
-function renderStationRoutes() {
-  const legend=byId("station-route-key");
-  legend.hidden=!stationSelection?.names.length;
-  byId("route-key").hidden=Boolean(stationSelection?.links.size) || !selectedRouteShape;
-  legend.replaceChildren();
-  if(legend.hidden) return;
-  for(const name of stationSelection.names){
-    const shape=stationSelection.shapes.find(item=>item.name===name);
-    const entry=document.createElement("li");
-    if(shape){
-      const swatch=document.createElement("i");
-      swatch.className="route-swatch";
-      swatch.style.setProperty("--route-color",shape.color);
-      swatch.style.opacity=routeOpacity;
-      swatch.setAttribute("aria-hidden","true");
-      entry.append(swatch);
+function linesFor(item) {
+  if (item?.edge) {
+    const {a,b,count} = item.edge;
+    if (a===b) {
+      const category = loopClass(count);
+      return [stations[a].name+"｜同站借還",fmt(count)+" 筆旅次"+
+        (category ? " · 半徑 "+fmt(category.metres)+" 公尺" : "")];
     }
-    entry.append(routeDisplayName(name)+(shape ? shape.approximate ? "（舊線站序示意）" : "" : "（線形缺資料）"));
-    legend.append(entry);
+    return [stations[a].name+" → "+stations[b].name,fmt(count)+" 筆借還旅次"];
+  }
+  if (item?.station) {
+    const {name,address,capacity,id} = item.station;
+    const period = byId("period").textContent;
+    const totals = state.stationTotals;
+    const tripText = totals ? "本站合計借 "+fmt(totals.rent[id])+" 筆 · 還 "+fmt(totals.back[id])+" 筆" :
+      state.busy ? "載入中…" : "暫無統計";
+    const lines = [name,(address || "地址未提供")+" · "+(capacity == null ? "車位數未提供" : fmt(capacity)+" 車柱"),
+      period+"｜"+tripText];
+    if (totals) lines.push("與其他站的單向旅次最多 "+fmt(totals.peak[id])+" 筆");
+    return lines;
+  }
+  if (item?.route) {
+    const {name,town} = item.route;
+    return [name,town];
+  }
+  return ["點選站點、弧線或自行車道查看明細。"];
+}
+
+function updateDetail() {
+  const mobile = byId("mobile-trip");
+  mobile.textContent = "";
+  if (state.busy && state.tracked!==null) {
+    byId("detail").textContent = "正在查詢所選站對…";
+    return;
+  }
+  if (!state.selected && state.tracked!==null) {
+    const a = state.tracked>>>16, b = state.tracked&65535;
+    const names = stations[a].name+" → "+stations[b].name;
+    byId("detail").replaceChildren(node("strong",names),document.createTextNode("目前條件下無此站對的紀錄。"));
+    mobile.textContent = names+" · 無紀錄";
+    return;
+  }
+  const [title,...body] = linesFor(state.selected);
+  const detail = byId("detail");
+  if (!state.selected) { detail.textContent = title; return; }
+  detail.replaceChildren(node("strong",title),document.createTextNode(body.join("\n")));
+  if (state.selected.edge) mobile.textContent = [byId("period").textContent,title,body[0]].join(" · ");
+}
+
+function showTip(p,item) {
+  const tip = byId("tip");
+  tip.hidden = !item;
+  if (!item) return;
+  tip.textContent = linesFor(item).join("\n");
+  tip.style.left = clamp(p[0]+12,4,Math.max(4,camera.w-tip.offsetWidth-4))+"px";
+  tip.style.top = clamp(p[1]+14,4,Math.max(4,camera.h-tip.offsetHeight-4))+"px";
+}
+
+function select(item,openPanel=false) {
+  state.selected = item;
+  state.tracked = item?.edge ? pairKey(item.edge.a,item.edge.b) : null;
+  updateDetail();
+  updateFilterChips();
+  if (openPanel && item && !item.edge && compactLayout.matches) {
+    togglePanel(true);
+  }
+  invalidate();
+}
+
+function updateOptions() {
+  const normalize = text => text.normalize("NFKC").toLowerCase().replaceAll("台","臺");
+  const query = normalize(byId("station-search").value.trim());
+  const sorted = stations.filter(s => normalize(s.name+" "+s.address+" "+s.uid).includes(query))
+    .sort((a,b) => a.name.localeCompare(b.name,"zh-TW"));
+  for (const [control,prompt] of [[controls.rent,"全部借車站"],[controls.back,"全部還車站"]]) {
+    const previous = endpoint(control.value);
+    const list = previous !== null && !sorted.some(s => s.id === previous) ? [stations[previous],...sorted] : sorted;
+    control.replaceChildren(new Option(prompt,""),...list.map(s => new Option(
+      s.name+(s.district ? " · "+s.district : ""),s.id
+    )));
+    control.value = previous ?? "";
   }
 }
 
-function resolveTrackedLink(link, period) {
-  const reform=[secondRouteReform,...Object.values(routeReforms)].find(entry=>
-    entry.before===link.r || entry.after.includes(link.r));
-  const routes=reform ? routePeriod(reform,period).ids : [link.r];
-  const matches=edges.filter(edge=>routes.includes(edge.r) && sameLinkStop(edge.a,link.a) && sameLinkStop(edge.b,link.b));
-  const edge=matches.find(item=>item.a===link.a && item.b===link.b && item.r===link.r) ||
-    matches.findLast(item=>item.r===link.r) || matches.at(-1);
-  if(edge || routes.includes(link.r)) return {edge,route:link.r};
-  if(routes.length===1) return {route:routes[0]};
-  // When one old route was split, use known stop coverage to disambiguate its successors.
-  const stops=[data.nodes[link.a],data.nodes[link.b]];
-  const score=id=>{
-    const ids=new Set((data.routeStopPatterns?.[id]||[]).flatMap(pattern=>pattern.stops.map(([,stop])=>stop)));
-    const served=[...ids].map(stop=>data.routeStopNodes[stop]);
-    return stops.filter(stop=>served.some(candidate=>stationNames(stop).includes(stationKey(candidate.name)))).length;
+function updateFilterChips() {
+  const bar = byId("filter-chips");
+  const active = new Set();
+  const focus = document.activeElement;
+  const add = (key, label, remove) => {
+    active.add(key);
+    let button = [...bar.children].find(child => child.dataset.filter===key);
+    if (!button) {
+      button = node("button");
+      button.type = "button";
+      button.dataset.filter = key;
+      bar.append(button);
+    }
+    if (button.title!==label) {
+      button.textContent = label+" ×";
+      button.title = label;
+      button.setAttribute("aria-label","移除篩選或選取：" + label);
+    }
+    button.onclick = remove;
   };
-  const scores=routes.map(route=>({route,score:score(route)}));
-  const best=Math.max(...scores.map(item=>item.score));
-  return {route:scores.filter(item=>item.score===best).map(item=>item.route).join("、")};
+  if (state.profile!=="all") add("profile",state.profile==="weekday" ? "週間群像" : "週末群像",() => changeProfile("all"));
+  if (state.districtPair) add("district",state.districtPair.join(" → "),() => {
+    state.districtPair = null;
+    select(null);
+    updateFilter();
+  });
+  for (const [key,label,control] of [["rent","借車",controls.rent],["back","還車",controls.back]]) {
+    const station = stations[endpoint(control.value)];
+    if (station) add(key,label+" "+station.name,() => {
+      control.value = "";
+      control.dispatchEvent(new Event("change",{bubbles:true}));
+    });
+  }
+  const search = byId("station-search");
+  if (search.value.trim()) add("search","搜尋 "+search.value.trim(),() => {
+    search.value = "";
+    updateOptions();
+    updateFilterChips();
+  });
+  if (state.route) add("route",state.route,() => {
+    byId("cycle-route").value = "";
+    changeRoute("");
+  });
+  if (state.tracked!==null) {
+    const a = stations[state.tracked>>>16].name, b = stations[state.tracked&65535].name;
+    add("pair",a===b ? a+" 同站借還" : a+" → "+b,() => { select(null); applyThreshold(); });
+  }
+  const min = profileThresholds[state.profile];
+  const defaultMin = periodThreshold();
+  if (min!==defaultMin) add("threshold","至少 "+fmt(min)+" 筆",() => setThreshold(defaultMin));
+  if (!byId("show-links").checked) add("links","站間連線已隱藏",() => {
+    byId("show-links").checked = true;
+    applyThreshold();
+  });
+  for (const button of [...bar.children]) if (!active.has(button.dataset.filter)) button.remove();
+  bar.hidden = !active.size;
+  if (focus?.dataset.filter && !focus.isConnected) {
+    (bar.firstElementChild || document.querySelector("[data-view][aria-pressed=true]"))?.focus();
+  }
 }
 
-function showMobileLink(edge) {
-  byId("mobile-link-info").hidden=!edge;
-  if(!edge) return;
-  byId("mobile-link-route").textContent=routeDisplayName(edge.r);
-  byId("mobile-link-trips").textContent=format.format(edge.n)+(edge.g?" 歸類人次":" 人次");
-  byId("mobile-link-distance").textContent=(edge.m ? (edge.m/1000).toFixed(2) : "0")+" km";
+function focusStations(ids) {
+  const points = ids.map(id => stations[id].p);
+  if (points.length===1) {
+    const [x,y] = points[0];
+    points.push([x-1200,y-1200],[x+1200,y+1200]);
+  }
+  if (points.length) fit(points);
 }
 
-function select(obj, keepLink=false) {
-  selected=obj;
-  stationSelection=stationFocus(obj);
-  renderStationRoutes();
-  const detail=byId("detail");
-  detail.replaceChildren();
-  if(obj){
-    const [title,line]=description(obj), heading=document.createElement("strong");
-    heading.textContent=title;detail.append(heading,line);
-    if(stationSelection && !obj.boardingOnly){
-      const summary=document.createElement("div");
-      summary.textContent=stationSelection.links.size ?
-        `${format.format(stationSelection.links.size)} 條連線 · ${format.format(stationSelection.names.length)} 條路線` :
-        "目前篩選範圍內無站間連線";
-      detail.append(summary);
+function changeRoute(name) {
+  state.route = name;
+  const route = routeGroups.get(name);
+  const details = byId("cycle-stops");
+  const list = byId("cycle-stops-list");
+  details.hidden = !route;
+  details.open = Boolean(route);
+  list.replaceChildren();
+  if (!route) {
+    if (state.selected?.route) select(null);
+    updateFilterChips();
+    invalidate();
+    return;
+  }
+  const paths = route.flatMap(section => section.paths);
+  const nearby = stations.filter(station => paths.some(path => path.some((p,index) =>
+    index>0 && segmentDistance(station.p,path[index-1],p)<=routeRadius
+  ))).sort((a,b) => a.name.localeCompare(b.name,"zh-TW"));
+  byId("cycle-stops-title").textContent = "自行車道附近站點（"+fmt(nearby.length)+" 站）";
+  byId("cycle-note").textContent = fmt(route.length)+" 個路段。站點清單涵蓋自行車道周邊 "+routeRadius+" 公尺。";
+  if (!nearby.length) list.append(node("li","這條自行車道的 100 公尺範圍內無 YouBike 站點。"));
+  for (const station of nearby) {
+    const li = node("li");
+    const button = node("button",station.name);
+    button.type = "button";
+    button.addEventListener("click",() => {
+      focusStations([station.id]);
+      select({station});
+    });
+    li.append(button);
+    list.append(li);
+  }
+  byId("paths").checked = true;
+  const points = paths.flat();
+  fit(points);
+  select({route:route[0]});
+}
+
+function clearSelection() {
+  controls.rent.value = controls.back.value = byId("station-search").value = "";
+  byId("cycle-route").value = "";
+  state.districtPair = null;
+  changeRoute("");
+  updateOptions();
+  select(null);
+  updateFilter();
+}
+
+function updateFilter() {
+  if (!state.pairs) return;
+  const a = endpoint(controls.rent.value), b = endpoint(controls.back.value);
+  const zone = scopeStations.get(state.view);
+  const direction = directions[state.view];
+  const districtPair = state.districtPair;
+  const filtered = [];
+  let total = 0, same = 0;
+  for (const [key,count] of state.pairs) {
+    const from = key >>> 16, to = key & 65535;
+    if ((a !== null && from !== a) || (b !== null && to !== b)) continue;
+    if (zone && !((direction!=="in" && zone.has(from)) || (direction!=="out" && zone.has(to)))) continue;
+    if (districtPair && (districtOf(from)!==districtPair[0] || districtOf(to)!==districtPair[1])) continue;
+    filtered.push({a:from,b:to,count});
+    total += count;
+    if (from === to) same += count;
+  }
+  state.filtered = filtered;
+  byId("total").textContent = fmt(total);
+  byId("summary").textContent = fmt(filtered.length)+" 組站對 · "+fmt(same)+" 筆同站借還";
+  byId("heat-open").disabled = !filtered.length;
+  if (state.tracked!==null) {
+    const edge = filtered.find(item => pairKey(item.a,item.b)===state.tracked);
+    state.selected = edge ? {edge} : null;
+  }
+  applyThreshold();
+  updateDetail();
+  if (byId("heat").open) heatmap();
+}
+
+function periodThreshold() {
+  return (periods.get(controls.period.value)?.months.length ?? 1)===1 ? monthlyThreshold : aggregateThreshold;
+}
+
+function setThreshold(value) {
+  controls.min.value = value;
+  applyThreshold();
+}
+
+function applyThreshold() {
+  const entered = controls.min.valueAsNumber;
+  const min = Number.isFinite(entered) ? clamp(Math.round(entered),1,9999999) : profileThresholds[state.profile];
+  profileThresholds[state.profile] = min;
+  const showLinks = byId("show-links").checked;
+  const showLoops = byId("show-loops").checked;
+  const minimumLoopCount = state.loopClasses[0].minimum;
+  const stationLinks = [], loops = [];
+  let maxLink = 0;
+  for (const edge of state.filtered) {
+    if (edge.a===edge.b) {
+      if (showLoops && edge.count>=minimumLoopCount) loops.push(edge);
+    } else {
+      maxLink = Math.max(maxLink,edge.count);
+      if (edge.count>=min) stationLinks.push(edge);
     }
-    byId("mobile-panel-title").textContent=title;
-  }else detail.textContent="指向或點選弧線及站點可查看明細。";
-  if(!obj) byId("mobile-panel-title").textContent=regionTitles[region];
-  if(!keepLink){
-    trackedLink=obj?.edge || null;
-    showMobileLink(trackedLink);
   }
-  updateFlowThreshold();
-}
-
-function boardingSelection(group) {
-  return group?.ids.size ? {...group,boardingOnly:true,side:"out"} : null;
-}
-
-function focusHeatPair(start, end) {
-  const matching=edges.filter(edge=>heatStation(edge.a)===start && heatStation(edge.b)===end);
-  if(!matching.length) return;
-  const ids=new Set(matching.flatMap(edge=>[edge.a,edge.b]));
-  const count=matching.reduce((sum,edge)=>sum+edge.n,0);
-  select({heatPair:{start,end,count,ids,links:new Set(matching)}});
-  const representative=matching.at(-1);
-  renderStationOptions("stop",stationKey(data.nodes[representative.a].name));
-  renderStationOptions("destination",stationKey(data.nodes[representative.b].name));
-  syncCompactControls();
-  fitPoints([...ids].map(id=>data.nodes[id]),"熱圖站對｜"+start+" → "+end);
-  byId("heatmap").close();
-  if(byId("mobile-panel-toggle").offsetWidth) setMobilePanel(false);
-  if(map.getBoundingClientRect().top<0) map.scrollIntoView({block:"start"});
-  canvas.focus({preventScroll:true});
-}
-
-function selectMapHit(hit) {
-  const edge=hit?.edge;
-  select(hit);
-  if(!edge) return;
-  const routeControl=byId("route");
-  const route={"舊2":"102","舊3":"103",[routeReforms.five.before]:"former-five"}[edge.r] || edge.r;
-  if(routeControl.value!==route && Array.from(routeControl.options).some(option=>option.value===route)){
-    routeControl.value=route;
-    resetData(false,true);
+  if (showLinks) stationLinks.sort((a,b) => b.count-a.count);
+  const shownLinks = showLinks ? stationLinks.slice(0,maxStationLinks).reverse() : [];
+  loops.sort((a,b) => b.count-a.count);
+  state.visible = [...shownLinks,...loops];
+  byId("arc-legend").hidden = !showLinks;
+  byId("loop-scale").hidden = !showLoops;
+  for (const button of byId("flow-presets").children) {
+    button.setAttribute("aria-pressed",Number(button.dataset.threshold)===min);
   }
-  renderStationOptions("stop",stationKey(data.nodes[edge.a].name));
-  renderStationOptions("destination",stationKey(data.nodes[edge.b].name));
-  syncCompactControls();
+  const next = flowPresets.find(value => value>min) ?? flowPresets[0];
+  byId("mobile-flow-value").textContent = fmt(min)+" 筆";
+  byId("mobile-flow").setAttribute("aria-label","每個借還方向至少 "+fmt(min)+" 筆，點一下改為 "+fmt(next)+" 筆");
+  byId("mobile-flow").dataset.next = next;
+  const held = state.selected?.edge;
+  const extra = showLinks && held && held.a!==held.b && !state.visible.includes(held);
+  const capped = stationLinks.length>maxStationLinks;
+  const messages = [];
+  if (!showLinks) messages.push("站間連線已隱藏。");
+  else if (capped) messages.push("為維持地圖流暢，依旅次數繪出前 "+fmt(maxStationLinks)+" 條。");
+  else if (!stationLinks.length) messages.push(maxLink ? "目前沒有站間連線達到門檻。" : "目前的篩選沒有站間旅次。");
+  if (extra) messages.push("另顯示你選取的站對。");
+  const note = byId("flow-summary");
+  note.hidden = !messages.length;
+  note.textContent = messages.join(" ");
+  byId("flow-result").hidden = !state.pairs;
+  byId("flow-eligible").textContent = fmt(stationLinks.length)+" 條";
+  byId("flow-shown").textContent = fmt(shownLinks.length)+" 條";
+  byId("flow-loops").hidden = !showLoops;
+  byId("flow-loops").textContent = "同站借還圓環 "+fmt(loops.length)+" 個";
+  const lower = byId("lower-flow");
+  lower.hidden = !showLinks || !maxLink || maxLink>=min;
+  lower.textContent = "改用 "+fmt(maxLink)+" 筆";
+  lower.dataset.threshold = maxLink;
+  const recovery = byId("map-flow-recovery");
+  recovery.hidden = !state.pairs || lower.hidden || Boolean(extra);
+  recovery.textContent = "無站間連線 · 降至 "+fmt(maxLink)+" 筆";
+  recovery.dataset.threshold = maxLink;
+  updateFilterChips();
+  invalidate();
 }
 
-function translateView(dx,dy) {
-  const u=dx/view.scale, v=-dy/(view.scale*Math.cos(view.pitch));
-  const c=Math.cos(view.a),s=Math.sin(view.a);
-  view.x-=u*c+v*s; view.y-=-u*s+v*c;
-}
-
-function pan(dx,dy) {
-  cancelCameraMotion();
-  translateView(dx,dy);
-  invalidate(true);
-}
-
-function setCamera(angle, pitch) {
-  cancelCameraMotion();
-  view.a=angle;
-  view.pitch=Math.max(0,Math.min(maximumPitch,pitch));
-  invalidate(true);
-}
-
-function boundedScale(scale) { return Math.max(.008,Math.min(1.1,scale)); }
-
-function anchorTransform(point, scale, angle=view.a) {
-  if(!view.scale) return;
-  const u=(point.x-view.w*.5)/view.scale;
-  const v=-(point.y-view.h*.53)/(view.scale*Math.cos(view.pitch));
-  const c=Math.cos(view.a),s=Math.sin(view.a);
-  const anchor=[view.x+u*c+v*s,view.y-u*s+v*c];
-  view.scale=scale;
-  view.a=angle;
-  const [x,y]=projected(anchor);
-  translateView(point.x-x,point.y-y);
-}
-
-function transformAt(point, ratio=1, turn=0) {
-  anchorTransform(point,boundedScale(view.scale*ratio),view.a+turn);
-  invalidate(true);
-}
-
-function cancelCameraMotion() {
-  cameraMotion=null;
-  pinchZoom=null;
-}
-
-function finishPinchZoom() {
-  const gesture=pinchZoom;
-  if(!gesture) return;
-  pinchZoom=null;
-  const idle=performance.now()-gesture.time;
-  if(reducedMotion.matches || idle>155) return;
-  const velocity=gesture.velocity*Math.exp(-idle/110);
-  if(Math.abs(velocity)<.00022) return;
-  // Bound the residual zoom of a fast flick while preserving the speed of the input itself.
-  const capped=Math.sign(velocity)*Math.min(Math.abs(velocity),.32/zoomInertiaDecay);
-  cameraMotion={kind:"inertia",point:gesture.point,velocity:capped,start:performance.now(),elapsed:0};
-  invalidate(true);
-}
-
-function applyPinchZoom(point, ratio, turn=0) {
-  if(!view.scale) return;
-  cameraMotion=null;
-  const before=view.scale;
-  transformAt(point,ratio,turn);
-  const distance=Math.log(view.scale/before);
-  if(reducedMotion.matches || !distance){pinchZoom=null;return;}
-  const time=performance.now();
-  const age=time-(pinchZoom?.time ?? -Infinity);
-  const previous=age<=145 ? pinchZoom : null;
-  const speed=distance/(previous ? Math.max(8,age) : 32);
-  const velocity=previous && Math.sign(speed)===Math.sign(previous.velocity) ?
-    previous.velocity*.35+speed*.65 : speed;
-  pinchZoom={point,time,velocity};
-}
-
-function smoothMobileZoom(point, ratio, decay) {
-  if(!view.scale || ratio===1) return;
-  pinchZoom=null;
-  if(reducedMotion.matches){cameraMotion=null;transformAt(point,ratio);return;}
-  const active=cameraMotion?.kind==="zoom" ? cameraMotion : null;
-  const target=boundedScale((active?.target ?? view.scale)*ratio);
-  cameraMotion={kind:"zoom",point,target,decay,last:active?.last ?? null};
-  invalidate(true);
-}
-
-function smoothMobilePan(dx,dy) {
-  if(!view.scale || (!dx && !dy)) return;
-  if(reducedMotion.matches){pan(dx,dy);return;}
-  if(cameraMotion?.kind!=="pan"){
-    pinchZoom=null;
-    cameraMotion={kind:"pan",dx:0,dy:0,decay:23,last:null};
+function loadMonth(month,profile) {
+  const folder = profile ? "profiles" : "months";
+  const storage = profile ? window.bikeProfiles : window.bikeMonths;
+  const key = folder+"-"+month;
+  if (!pairsByMonth.has(key)) {
+    const pending = new Promise((resolve,reject) => {
+      const script = node("script");
+      script.src = key+".js";
+      script.onload = () => {
+        try {
+          const encoded = storage[month];
+          const binary = atob(encoded);
+          const bytes = Uint8Array.from(binary,char => char.charCodeAt(0));
+          if (bytes.length%8) throw new Error("Invalid data size");
+          resolve(new DataView(bytes.buffer));
+        } catch (error) {
+          reject(error);
+        } finally {
+          delete storage[month];
+          script.remove();
+        }
+      };
+      script.onerror = () => { script.remove(); reject(new Error(month)); };
+      document.head.append(script);
+    }).catch(error => { pairsByMonth.delete(key); throw error; });
+    pairsByMonth.set(key,pending);
   }
-  cameraMotion.dx+=dx;
-  cameraMotion.dy+=dy;
-  invalidate(true);
+  return pairsByMonth.get(key);
 }
 
-function advanceCameraMotion(time) {
-  const motion=cameraMotion;
-  if(motion.kind==="inertia"){
-    const elapsed=Math.min(zoomInertiaDuration,Math.max(motion.elapsed,time-motion.start));
-    const distance=motion.velocity*zoomInertiaDecay*(Math.exp(-motion.elapsed/zoomInertiaDecay)-
-      Math.exp(-elapsed/zoomInertiaDecay));
-    const scale=boundedScale(view.scale*Math.exp(distance));
-    anchorTransform(motion.point,scale);
-    motion.elapsed=elapsed;
-    if(elapsed>=zoomInertiaDuration || scale===.008 || scale===1.1) cameraMotion=null;
+async function updatePeriod() {
+  const current = ++state.epoch;
+  const profile = state.profile;
+  const period = controls.period.value;
+  const {title,months} = periods.get(period);
+  if (byId("heat").open) byId("heat").close();
+  if (state.period!==period) {
+    const previous = profileThresholds[profile];
+    const hadPeriod = state.period!==null;
+    state.period = period;
+    state.loopClasses = monthlyLoopClasses.map(entry => ({...entry,minimum:entry.minimum*months.length}));
+    buildLoopLegend();
+    const threshold = periodThreshold();
+    for (const name of Object.keys(profileThresholds)) profileThresholds[name] = threshold;
+    controls.min.value = threshold;
+    const message = byId("threshold-message");
+    clearTimeout(thresholdMessageTimer);
+    message.textContent = hadPeriod && previous!==threshold ?
+      "連線門檻已調整為 "+fmt(threshold)+" 筆" : "";
+    if (message.textContent) thresholdMessageTimer = setTimeout(() => { message.textContent = ""; },4200);
+  }
+  byId("previous-month").disabled = !adjacentMonth(1);
+  byId("next-month").disabled = !adjacentMonth(-1);
+  const monthSlider = byId("mobile-month");
+  monthSlider.value = monthValues.indexOf(period);
+  monthSlider.setAttribute("aria-valuetext",title);
+  byId("mobile-month-label").textContent = period==="all" ? "全期" :
+    months.length===1 ? months[0].slice(2).replace("-","/") : months[0].slice(0,4)+" 年組";
+  state.busy = true;
+  state.pairs = null;
+  state.stationTotals = null;
+  state.filtered = [];
+  state.visible = [];
+  byId("total").textContent = "—";
+  byId("heat-open").disabled = true;
+  byId("period").textContent = title;
+  byId("summary").textContent = "載入票證統計…";
+  applyThreshold();
+  byId("map-status").textContent = "載入票證統計…";
+  byId("coverage").textContent = "";
+  updateDetail();
+  invalidate();
+  try {
+    const loaded = await Promise.all(months.map(month => loadMonth(month,profile!=="all")));
+    if (current !== state.epoch) return;
+    const combined = new Map();
+    const totals = {
+      rent:new Uint32Array(stations.length),back:new Uint32Array(stations.length),
+      peak:new Uint32Array(stations.length),
+    };
+    for (const records of loaded) {
+      for (let index=0; index<records.byteLength; index+=8) {
+        const key = records.getUint32(index,true);
+        const count = profile==="all" ? records.getUint32(index+4,true) :
+          records.getUint16(index+(profile==="weekday" ? 4 : 6),true);
+        if (count) {
+          combined.set(key,(combined.get(key)||0)+count);
+          totals.rent[key>>>16] += count;
+          totals.back[key&65535] += count;
+        }
+      }
+    }
+    for (const [key,count] of combined) {
+      const a = key>>>16, b = key&65535;
+      if (a===b) continue;
+      totals.peak[a] = Math.max(totals.peak[a],count);
+      totals.peak[b] = Math.max(totals.peak[b],count);
+    }
+    state.busy = false;
+    state.pairs = combined;
+    state.stationTotals = totals;
+    const sum = field => months.reduce((total,month) => total+(data.accounting[month][field] || 0),0);
+    byId("coverage").textContent = profile!=="all" ? "本期間全臺南符合群像條件的可定位旅次共 "+fmt(sum(profile))+" 筆。" :
+      "本期間 "+fmt(sum("rows"))+" 筆來源紀錄，其中 "+fmt(sum("mapped"))+
+      " 筆可定位、"+fmt(sum("unmatched"))+" 筆站點代碼未能比對、"+fmt(sum("invalid"))+" 筆異常或未通過檢核。";
+    byId("map-status").textContent = rotationAnchor ? "旋轉視角中 · 點一下或按 Esc 結束" : "";
+    updateFilter();
+  } catch (error) {
+    if (current !== state.epoch) return;
+    state.busy = false;
+    byId("summary").textContent = "票證資料讀取失敗，可重新選擇統計期間。";
+    byId("map-status").textContent = "站點地圖可用，票證資料暫時無法載入。";
+    if (state.selected?.edge) select(null);
+    updateDetail();
+    console.error(error);
+    invalidate();
+  }
+}
+
+function changeProfile(profile) {
+  if (profile===state.profile || !Object.hasOwn(profileNames,profile)) return;
+  state.profile = profile;
+  state.matrixMode = profile==="all" ? "station" : "district";
+  state.districtPair = null;
+  controls.min.value = profileThresholds[profile];
+  for (const button of byId("profiles").children) {
+    button.setAttribute("aria-pressed",button.dataset.profile===profile);
+  }
+  const note = byId("profile-note");
+  note.hidden = profile==="all";
+  note.textContent = (profile==="weekday" ? "週一至週五" : "週六至週日")+" 06:00–23:59 借車 · 一般型 YouBike 2.0";
+  updatePeriod();
+}
+
+function focusPair(edge) {
+  const points = [stations[edge.a].p,stations[edge.b].p];
+  fit(points);
+  select({edge});
+  applyThreshold();
+  if (inputMode==="touch" && compactLayout.matches) togglePanel(false);
+}
+
+function districtOf(id) { return stations[id].district || "行政區未辨識"; }
+
+function focusDistrictPair(a,b) {
+  state.districtPair = [a,b];
+  select(null);
+  updateFilter();
+  const ids = new Set(state.filtered.flatMap(edge => [edge.a,edge.b]));
+  focusStations([...ids]);
+  if (inputMode==="touch" && compactLayout.matches) togglePanel(false);
+}
+
+function heatmap() {
+  const dialog = byId("heat");
+  if (!state.filtered.length) {
+    if (dialog.open) dialog.close();
     return;
   }
-  const elapsed=motion.last===null ? 16 : Math.min(48,Math.max(0,time-motion.last));
-  motion.last=time;
-  const fraction=1-Math.exp(-elapsed/motion.decay);
-  if(motion.kind==="zoom"){
-    const distance=Math.log(motion.target/view.scale);
-    const done=Math.abs(distance*(1-fraction))<.0015;
-    anchorTransform(motion.point,done ? motion.target : view.scale*Math.exp(distance*fraction));
-    if(done) cameraMotion=null;
-  }else{
-    const done=Math.hypot(motion.dx,motion.dy)*(1-fraction)<.15;
-    const dx=motion.dx*(done ? 1 : fraction), dy=motion.dy*(done ? 1 : fraction);
-    translateView(dx,dy);
-    motion.dx-=dx;
-    motion.dy-=dy;
-    if(done) cameraMotion=null;
+  const districts = state.matrixMode==="district";
+  const group = districts ? districtOf : id => id;
+  const limits = districts ? [1,100,1000,10000,50000] : heatLimits;
+  const legend = districts ? ["0","1–99","100–999","1,000–9,999","10,000–49,999","50,000 以上"] :
+    ["0","1–9","10–99","100–499","500–1,999","2,000 以上"];
+  const label = (id,side) => id===-1 ? "其他"+side+"站" : districts ? id : stations[id].name;
+  const rentals = new Map(), returns = new Map();
+  for (const edge of state.filtered) {
+    const a = group(edge.a), b = group(edge.b);
+    rentals.set(a,(rentals.get(a)||0)+edge.count);
+    returns.set(b,(returns.get(b)||0)+edge.count);
+  }
+  const ordered = values => districts ? [...values.keys()].sort((a,b) => a.localeCompare(b,"zh-TW")) :
+    [...values].sort((a,b) => b[1]-a[1]).slice(0,14).map(([id]) => id);
+  const rows = ordered(rentals), columns = ordered(returns);
+  const rowIds = new Set(rows), columnIds = new Set(columns);
+  if (rentals.size>rows.length) rows.push(-1);
+  if (returns.size>columns.length) columns.push(-1);
+  const grid = new Map(rows.map(row => [row,new Map()]));
+  const rowTotals = new Map(), columnTotals = new Map();
+  let total = 0;
+  for (const edge of state.filtered) {
+    const from = group(edge.a), to = group(edge.b);
+    const a = rowIds.has(from) ? from : -1;
+    const b = columnIds.has(to) ? to : -1;
+    const row = grid.get(a);
+    const entry = row.get(b) || {count:0,edge:null};
+    entry.count += edge.count;
+    if (!districts && a!==-1 && b!==-1) entry.edge = edge;
+    row.set(b,entry);
+    rowTotals.set(a,(rowTotals.get(a)||0)+edge.count);
+    columnTotals.set(b,(columnTotals.get(b)||0)+edge.count);
+    total += edge.count;
+  }
+  const table = node("table");
+  table.className = "matrix";
+  const head = table.createTHead().insertRow();
+  for (const name of [districts ? "借車區 ／ 還車區" : "借車站 ／ 還車站",...columns.map(b => label(b,"還車")),"合計"]) {
+    const th = node("th",name);
+    th.scope = "col";
+    head.append(th);
+  }
+  function totalCell(row,count) {
+    const cell = row.insertCell();
+    cell.className = "total-cell";
+    cell.textContent = fmt(count);
+    return cell;
+  }
+  const body = table.createTBody();
+  for (const a of rows) {
+    const row = body.insertRow();
+    const th = node("th",label(a,"借車"));
+    th.scope = "row";
+    row.append(th);
+    for (const b of columns) {
+      const td = row.insertCell(), entry = grid.get(a).get(b);
+      const count = entry?.count || 0;
+      const bin = limits.filter(limit => count>=limit).length;
+      td.style.setProperty("--shade",heatColors[bin]);
+      if (bin>=4) td.style.color = "#102420";
+      if (!count || (!districts && !entry.edge)) { td.textContent = count ? fmt(count) : "—"; continue; }
+      const button = node("button",fmt(count));
+      button.type = "button";
+      button.setAttribute("aria-label",districts ? a+" 至 "+b+"，"+fmt(count)+" 筆旅次" : linesFor({edge:entry.edge}).join("，"));
+      button.addEventListener("click",() => {
+        const restoreFocus = document.activeElement===button;
+        if (!heatSide.matches) dialog.close();
+        if (districts) {
+          focusDistrictPair(a,b);
+          if (restoreFocus && dialog.open) dialog.querySelector(".matrix tbody button")?.focus();
+        } else focusPair(entry.edge);
+      });
+      td.append(button);
+    }
+    totalCell(row,rowTotals.get(a));
+  }
+  const footer = table.createTFoot().insertRow();
+  const footerLabel = node("th","還車合計");
+  footerLabel.scope = "row";
+  footer.append(footerLabel);
+  for (const b of columns) totalCell(footer,columnTotals.get(b));
+  totalCell(footer,total).id = "matrix-total";
+  byId("matrix-period").textContent = [
+    periods.get(controls.period.value).title,profileNames[state.profile],scopeNames[state.view],fmt(total)+" 筆",
+  ].join(" · ");
+  byId("matrix-description").textContent = districts ?
+    "列為借車行政區，欄為還車行政區。點選數值可在地圖上篩選該區對。" :
+    "列為借車站，欄為還車站。各列出前 14 站，其餘合併。點選數值可在地圖上定位站對。";
+  byId("matrix-description").textContent += " 熱圖包含低於繪圖門檻的旅次。";
+  for (const button of byId("matrix-modes").children) {
+    button.setAttribute("aria-pressed",button.dataset.matrix===state.matrixMode);
+  }
+  byId("matrix-scroll").replaceChildren(table);
+  byId("heat-key").replaceChildren(...legend.map((label,index) => {
+    const key = node("span");
+    const swatch = node("i");
+    swatch.style.setProperty("--shade",heatColors[index]);
+    key.append(swatch,document.createTextNode(label));
+    return key;
+  }));
+  if (!dialog.open) {
+    dialog.classList.toggle("heat-side",heatSide.matches);
+    if (heatSide.matches) dialog.show();
+    else dialog.showModal();
   }
 }
 
-function touchPoint(event) {
-  const rect=canvas.getBoundingClientRect();
-  return {x:event.clientX-rect.left,y:event.clientY-rect.top};
+function pointer(event) {
+  const box = canvas.getBoundingClientRect();
+  return [event.clientX-box.left,event.clientY-box.top];
 }
 
-function touchPair() {
-  const [first,second]=touchContacts.values();
-  const dx=second.x-first.x,dy=second.y-first.y;
-  return {x:(first.x+second.x)/2,y:(first.y+second.y)/2,span:Math.hypot(dx,dy),angle:Math.atan2(dy,dx),
-    firstY:first.y,secondY:second.y};
+function twoFinger(contacts) {
+  const [a,b] = contacts.values();
+  return {mid:[(a[0]+b[0])/2,(a[1]+b[1])/2],span:Math.max(8,Math.hypot(b[0]-a[0],b[1]-a[1]))};
 }
 
-function angleDelta(a,b) { return Math.atan2(Math.sin(a-b),Math.cos(a-b)); }
-
-function touchPairIntent(initial, current) {
-  const radial=Math.abs(current.span-initial.span);
-  const turn=Math.abs(angleDelta(current.angle,initial.angle));
-  const tangential=Math.min(initial.span,current.span)*turn;
-  const firstRise=current.firstY-initial.firstY, secondRise=current.secondY-initial.secondY;
-  const parallel=firstRise*secondRise>0 && Math.abs(current.y-initial.y)>1.25*Math.abs(current.x-initial.x) ?
-    2*Math.min(Math.abs(firstRise),Math.abs(secondRise)) : 0;
-  return {tilt:parallel>=16 && parallel>1.25*Math.max(radial,tangential),
-    zoom:radial>=Math.max(9,initial.span*.06),rotate:turn>=.16 && tangential>=9};
+function setInput(mode) {
+  inputMode = mode;
+  document.documentElement.dataset.mapInput = mode;
+  canvas.setAttribute("aria-describedby",mode==="touch" ? "touch-help" : "camera-help");
+  if (mode==="mouse" && touchRotate) setTouchRotate(false);
 }
 
-function moveTouchPair() {
-  touchFrame=null;
-  if(!touchGesture || touchContacts.size!==2) return;
-  const current=touchPair();
-  const initial=touchGesture.initial;
-  if(current.span<12) return;
-  if(initial.span<12){touchGesture.initial=touchGesture.previous=current;return;}
-  const intent=touchPairIntent(initial,current);
-  // Tilt moves independently. Zoom and rotation each cross their own movement threshold.
-  touchGesture.mode ||= intent.tilt ? "tilt" : (intent.zoom || intent.rotate) ? "transform" : null;
-  if(!touchGesture.mode) return;
-  const previous=touchGesture.previous;
-  if(touchGesture.mode==="tilt"){
-    setCamera(view.a,view.pitch-(current.y-previous.y)*.008);
-  }else{
-    const ratio=touchGesture.zooming ? current.span/previous.span : intent.zoom ? current.span/initial.span : 1;
-    const reference=touchGesture.rotating ? previous : initial;
-    const turn=(touchGesture.rotating || intent.rotate) ? angleDelta(reference.angle,current.angle) : 0;
-    touchGesture.zooming ||= intent.zoom;
-    touchGesture.rotating ||= intent.rotate;
-    if(ratio!==1) applyPinchZoom(initial,ratio,turn);
-    else if(turn) transformAt(initial,1,turn);
-  }
-  touchGesture.previous=current;
+function setTouchRotate(active) {
+  touchRotate = active;
+  byId("touch-rotate").setAttribute("aria-pressed",active);
+  byId("rotate-exit").hidden = !active;
 }
 
-function startCanvasTouch(event) {
-  if(touchContacts.size===2) return;
-  cancelCameraMotion();
-  lastCanvasTouch=performance.now();
-  canvas.setPointerCapture(event.pointerId);
-  if(rotationAnchor) setPointerRotation(null);
-  byId("tip").hidden=true;
-  const point=touchPoint(event);
-  touchContacts.set(event.pointerId,point);
-  if(touchContacts.size===1){touchTap=point;return;}
-  touchTap=null;
-  const pair=touchPair();
-  touchGesture={initial:pair,previous:pair,mode:null,zooming:false,rotating:false};
-}
-
-function moveCanvasTouch(event) {
-  const before=touchContacts.get(event.pointerId);
-  if(!before) return;
-  const after=touchPoint(event);
-  touchContacts.set(event.pointerId,after);
-  if(touchContacts.size===2){
-    if(touchFrame===null) touchFrame=requestAnimationFrame(moveTouchPair);
-    return;
-  }
-  const anchor=touchTap || before;
-  const dx=after.x-anchor.x,dy=after.y-anchor.y;
-  if(touchTap && Math.hypot(dx,dy)<6) return;
-  touchTap=null;
-  smoothMobilePan(dx,dy);
-}
-
-function finishCanvasTouch(event, allowTap=false) {
-  if(!touchContacts.has(event.pointerId)) return;
-  lastCanvasTouch=performance.now();
-  if(touchFrame!==null){cancelAnimationFrame(touchFrame);moveTouchPair();}
-  if(touchContacts.size===2){
-    if(allowTap) finishPinchZoom();
-    else pinchZoom=null;
-  }
-  if(allowTap && touchTap && touchContacts.size===1){
-    const point=touchPoint(event);
-    if(Math.hypot(point.x-touchTap.x,point.y-touchTap.y)<6) selectMapHit(find(point.x,point.y,touchLineRadius));
-  }
-  touchContacts.delete(event.pointerId);
-  if(!allowTap && !touchContacts.size) cancelCameraMotion();
-  touchTap=touchGesture=null;
-}
-
-function setPointerRotation(anchor) {
-  rotationAnchor=anchor;
-  canvas.classList.toggle("rotating",Boolean(anchor));
-  byId("camera-status").hidden=!anchor;
-  byId("view-name").hidden=Boolean(anchor);
-  if(anchor) byId("tip").hidden=true;
-}
-
-canvas.addEventListener("pointerdown",e=>{
-  if(e.pointerType==="touch"){startCanvasTouch(e);return;}
-  if(drag || e.button>2) return;
-  cancelCameraMotion();
-  const wasRotating=Boolean(rotationAnchor);
-  if(wasRotating) setPointerRotation(null);
-  if(wasRotating && e.button===0 && !e.shiftKey){e.preventDefault();return;}
-  const rotate=e.shiftKey || e.button===1 || e.button===2;
-  if(rotate) e.preventDefault();
-  canvas.focus({preventScroll:true});
-  drag={x:e.clientX,y:e.clientY,distance:0,rotate,button:e.button,wasRotating};
-  canvas.setPointerCapture(e.pointerId);byId("tip").hidden=true;
-});
-canvas.addEventListener("pointermove",e=>{
-  if(e.pointerType==="touch"){moveCanvasTouch(e);return;}
-  if(drag){
-    const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
-    drag.distance+=Math.hypot(dx,dy);drag.x=e.clientX;drag.y=e.clientY;
-    if(drag.rotate){setCamera(view.a+dx*.006,view.pitch-dy*.006);}else pan(dx,dy);
-    return;
-  }
-  if(rotationAnchor && !e.buttons){
-    const [x,y]=rotationAnchor;
-    rotationAnchor=[e.clientX,e.clientY];
-    setCamera(view.a+(e.clientX-x)*.006,view.pitch-(e.clientY-y)*.006);
-    return;
-  }
-  const hit=find(e.offsetX,e.offsetY), tip=byId("tip");
-  tip.hidden=!hit;
-  if(hit){
-    tip.textContent=description(hit).join("\n");
-    tip.style.left=Math.max(8,Math.min(e.offsetX+13,view.w-266))+"px";
-    tip.style.top=Math.max(10,Math.min(e.offsetY+13,view.h-91))+"px";
-  }
-});
-canvas.addEventListener("pointerup",e=>{
-  if(e.pointerType==="touch"){finishCanvasTouch(e,true);return;}
-  const ended=drag;
-  drag=null;
-  if(!ended) return;
-  if(ended.button===2){
-    secondaryReleaseTime=e.timeStamp;
-    if(ended.distance<5 && !ended.wasRotating) setPointerRotation([e.clientX,e.clientY]);
-  }else if(!ended.rotate && ended.distance<5) selectMapHit(find(e.offsetX,e.offsetY));
-});
-for(const type of ["pointercancel","lostpointercapture"]){
-  canvas.addEventListener(type,event=>{
-    if(event.pointerType==="touch") finishCanvasTouch(event);
-    else drag=null;
+function bindMapButton(id,action) {
+  const button = byId(id);
+  let touch = null, lastTap = -Infinity;
+  button.addEventListener("pointerdown",event => {
+    if (event.pointerType==="touch") touch = [event.pointerId,event.clientX,event.clientY];
+  });
+  button.addEventListener("pointerup",event => {
+    if (touch?.[0]!==event.pointerId) return;
+    if (Math.hypot(event.clientX-touch[1],event.clientY-touch[2])<=10) {
+      lastTap = performance.now();
+      action();
+    }
+    touch = null;
+  });
+  button.addEventListener("pointercancel",() => { touch = null; });
+  button.addEventListener("click",event => {
+    if (event.detail && performance.now()-lastTap<500) return;
+    action();
   });
 }
-canvas.addEventListener("pointerenter",e=>{
-  if(rotationAnchor) rotationAnchor=[e.clientX,e.clientY];
-});
-canvas.addEventListener("pointerleave",()=>{byId("tip").hidden=true;});
-canvas.addEventListener("blur",()=>{
-  if(rotationAnchor) setPointerRotation(null);
-});
-canvas.addEventListener("contextmenu",e=>{
-  e.preventDefault();
-  // Some touchpads report only a context menu. A normal secondary click may
-  // fire the same event before or after pointerup, so handle that click once.
-  if(e.pointerType==="touch" || touchContacts.size || performance.now()-lastCanvasTouch<350 ||
-    drag || e.timeStamp-secondaryReleaseTime<350) return;
-  canvas.focus({preventScroll:true});
-  setPointerRotation(rotationAnchor ? null : [e.clientX,e.clientY]);
-});
-canvas.addEventListener("auxclick",e=>{if(e.button===1)e.preventDefault();});
-canvas.addEventListener("wheel",e=>{
-  e.preventDefault();
-  if(!e.deltaY) return;
-  cancelCameraMotion();
-  const point={x:e.offsetX,y:e.offsetY};
-  const unit=e.deltaMode===1 ? 16 : e.deltaMode===2 ? view.h : 1;
-  transformAt(point,Math.exp(-e.deltaY*unit*.001));
-},{passive:false});
-canvas.addEventListener("keydown",e=>{
-  if(e.key==="Escape" && rotationAnchor){e.preventDefault();setPointerRotation(null);return;}
-  const deltas={ArrowLeft:[32,0],ArrowRight:[-32,0],ArrowUp:[0,32],ArrowDown:[0,-32]};
-  if(deltas[e.key]){e.preventDefault();pan(...deltas[e.key]);}
-  if(e.key==="+"||e.key==="-"||e.key==="="){cancelCameraMotion();view.scale=boundedScale(view.scale*(e.key==="-"?.8:1.25));invalidate(true);}
-});
-function enableWheelSelection(control, wheelValues) {
-  const threshold=40;
-  let accumulated=0, previousWheel=0;
-  control.addEventListener("wheel",e=>{
-    if(e.ctrlKey || !e.deltaY || control.options.length<2) return;
-    e.preventDefault();
-    const now=performance.now();
-    const step=Math.sign(e.deltaY);
-    if(now-previousWheel>180 || Math.sign(accumulated)!==step) accumulated=0;
-    previousWheel=now;
-    accumulated+=e.deltaMode===0 ? e.deltaY : step*threshold;
-    if(Math.abs(accumulated)<threshold) return;
-    accumulated=0;
-    const values=wheelValues || [...control.options].slice(1).map(item=>item.value);
-    const index=values.indexOf(control.value);
-    const next=values[index<0 ? 0 : Math.max(0,Math.min(values.length-1,index+step))];
-    if(next && next!==control.value){
-      control.value=next;
-      control.dispatchEvent(new Event("change",{bubbles:true}));
+
+function rotateDesktop(dx,dy) {
+  camera.angle += dx*.006;
+  camera.pitch = clamp(camera.pitch-dy*.006,0,desktopMaximumPitch);
+  invalidate();
+}
+
+function setRotationAnchor(point) {
+  rotationAnchor = point;
+  canvas.classList.toggle("rotating",Boolean(point));
+  byId("map-status").textContent = point ? "旋轉視角中 · 點一下或按 Esc 結束" :
+    state.busy ? "載入票證統計…" : "";
+  if (point) {
+    canvas.focus({preventScroll:true});
+    cancelAnimationFrame(hover);
+    showTip(null,null);
+  }
+}
+
+function pickMap(point,touch) {
+  const found = hit(point,touch ? 11 : 7);
+  if (found?.route) {
+    byId("cycle-route").value = found.route.name;
+    changeRoute(found.route.name);
+  }
+  select(found,true);
+  applyThreshold();
+}
+
+function bindDesktopMap() {
+  let drag = null;
+  const mouse = event => event.pointerType==="mouse";
+  canvas.addEventListener("contextmenu",event => {
+    event.preventDefault();
+    if ((!mouse(event) && (event.pointerType || inputMode!=="mouse")) || drag ||
+        performance.now()-lastCanvasTouch<350 || event.timeStamp-secondaryReleaseTime<350) return;
+    setRotationAnchor(rotationAnchor ? null : [event.clientX,event.clientY]);
+  });
+  canvas.addEventListener("auxclick",event => { if (event.button===1) event.preventDefault(); });
+  canvas.addEventListener("wheel",event => {
+    if (inputMode!=="mouse" || !event.deltaY) return;
+    event.preventDefault();
+    zoom(Math.exp(-clamp(event.deltaY*(event.deltaMode ? 16 : 1),-150,150)*.003),pointer(event));
+    showTip(null,null);
+  },{passive:false});
+  canvas.addEventListener("pointerdown",event => {
+    if (!mouse(event) || drag || event.button>2) return;
+    setInput("mouse");
+    const wasRotating = Boolean(rotationAnchor);
+    if (wasRotating) setRotationAnchor(null);
+    if (wasRotating && event.button===0 && !event.shiftKey) {
+      event.preventDefault();
+      return;
+    }
+    const rotate = event.shiftKey || event.button===1 || event.button===2;
+    if (rotate) event.preventDefault();
+    canvas.focus({preventScroll:true});
+    drag = {id:event.pointerId,x:event.clientX,y:event.clientY,distance:0,rotate,button:event.button,wasRotating};
+    canvas.setPointerCapture(event.pointerId);
+    showTip(null,null);
+  });
+  canvas.addEventListener("pointermove",event => {
+    if (!mouse(event)) return;
+    if (drag?.id===event.pointerId) {
+      const dx = event.clientX-drag.x, dy = event.clientY-drag.y;
+      drag.distance += Math.hypot(dx,dy);
+      drag.x = event.clientX;
+      drag.y = event.clientY;
+      if (drag.rotate) rotateDesktop(dx,dy);
+      else reposition([0,0],() => {},[dx,dy]);
+      return;
+    }
+    if (inputMode!=="mouse") return;
+    if (rotationAnchor && !event.buttons) {
+      const [x,y] = rotationAnchor;
+      rotationAnchor = [event.clientX,event.clientY];
+      rotateDesktop(event.clientX-x,event.clientY-y);
+      return;
+    }
+    const p = pointer(event);
+    cancelAnimationFrame(hover);
+    hover = requestAnimationFrame(() => showTip(p,hit(p,6)));
+  });
+  function endDrag(event) {
+    if (drag?.id!==event.pointerId) return;
+    const ended = drag;
+    drag = null;
+    if (event.type!=="pointerup") return;
+    if (ended.button===2) {
+      secondaryReleaseTime = event.timeStamp;
+      if (ended.distance<5 && !ended.wasRotating) setRotationAnchor([event.clientX,event.clientY]);
+    } else if (!ended.rotate && ended.distance<5) {
+      pickMap(pointer(event),false);
+    }
+  }
+  for (const name of ["pointerup","pointercancel","lostpointercapture"]) canvas.addEventListener(name,endDrag);
+  canvas.addEventListener("pointerleave",() => { cancelAnimationFrame(hover); showTip(null,null); });
+  canvas.addEventListener("pointerenter",event => {
+    if (mouse(event) && rotationAnchor) rotationAnchor = [event.clientX,event.clientY];
+  });
+  canvas.addEventListener("blur",() => { if (rotationAnchor) setRotationAnchor(null); });
+}
+
+function bindTouchMap() {
+  const contacts = new Map();
+  let start, moved;
+  canvas.addEventListener("pointerdown",event => {
+    if ((event.pointerType!=="touch" && event.pointerType!=="pen") || contacts.size>=2) return;
+    lastCanvasTouch = performance.now();
+    setInput("touch");
+    if (rotationAnchor) setRotationAnchor(null);
+    cancelAnimationFrame(hover);
+    showTip(null,null);
+    const p = pointer(event);
+    if (!contacts.size) { start = p; moved = false; }
+    else moved = true;
+    contacts.set(event.pointerId,p);
+    canvas.setPointerCapture(event.pointerId);
+  });
+  canvas.addEventListener("pointermove",event => {
+    const last = contacts.get(event.pointerId);
+    if (!last) return;
+    const p = pointer(event);
+    const before = contacts.size===2 ? twoFinger(contacts) : null;
+    contacts.set(event.pointerId,p);
+    if (before) {
+      const after = twoFinger(contacts);
+      reposition(before.mid,() => {
+        camera.scale = clamp(camera.scale*after.span/before.span,.003,.6);
+      },after.mid);
+      return;
+    }
+    moved ||= Math.hypot(p[0]-start[0],p[1]-start[1])>5;
+    if (!moved) return;
+    if (touchRotate) {
+      camera.angle -= (p[0]-last[0])*.012;
+      invalidate();
+    } else reposition(last,() => {},p);
+  });
+  function endTouch(event) {
+    if (!contacts.delete(event.pointerId)) return;
+    lastCanvasTouch = performance.now();
+    if (contacts.size) return;
+    if (event.type==="pointerup" && !moved && !touchRotate) pickMap(pointer(event),true);
+  }
+  for (const name of ["pointerup","pointercancel","lostpointercapture"]) canvas.addEventListener(name,endTouch);
+  bindMapButton("touch-rotate",() => setTouchRotate(!touchRotate));
+  bindMapButton("rotate-exit",() => {
+    setTouchRotate(false);
+    byId("touch-rotate").focus();
+  });
+}
+
+function togglePanel(open) {
+  byId("frame").classList.toggle("panel-open",open);
+  byId("panel-toggle").setAttribute("aria-expanded",open);
+  byId("panel-action").textContent = open ? "收合篩選" : "展開篩選";
+}
+
+function adjacentMonth(step) {
+  const current = calendarMonths.indexOf(controls.period.value);
+  if (current>=0) return calendarMonths[current+step];
+  const {months} = periods.get(controls.period.value);
+  return step>0 ? months[0] : months.at(-1);
+}
+
+function changeMonth(step) {
+  const next = adjacentMonth(step);
+  if (!next) return;
+  controls.period.value = next;
+  updatePeriod();
+}
+
+function bindPeriodWheel() {
+  const threshold = 40;
+  let accumulated = 0, lastWheel = -Infinity;
+  controls.period.addEventListener("wheel",event => {
+    if (document.activeElement!==controls.period || inputMode!=="mouse" || event.ctrlKey || !event.deltaY || calendarMonths.length<2) return;
+    event.preventDefault();
+    const step = Math.sign(event.deltaY);
+    const now = performance.now();
+    if (now-lastWheel>180 || Math.sign(accumulated)!==step) accumulated = 0;
+    lastWheel = now;
+    accumulated += event.deltaMode===0 ? event.deltaY : step*threshold;
+    if (Math.abs(accumulated)<threshold) return;
+    accumulated = 0;
+    if (calendarMonths.includes(controls.period.value)) changeMonth(step);
+    else {
+      controls.period.value = periods.get(controls.period.value).months.at(-1);
+      updatePeriod();
     }
   },{passive:false});
+  controls.period.addEventListener("blur",() => { accumulated = 0; });
 }
 
-const monthSelect=byId("month");
-const quickPeriod=byId("quick-period");
-monthSelect.title="滾輪只切換單月，從年度首次滾動會跳到 2023 年 11 月。";
-monthSelect.addEventListener("change",()=>resetData(true,true));
-quickPeriod.addEventListener("change",()=>{
-  monthSelect.value=quickPeriod.value;
-  monthSelect.dispatchEvent(new Event("change",{bubbles:true}));
-});
-enableWheelSelection(monthSelect,months);
-const mobileMonthSlider=byId("mobile-month-slider");
-mobileMonthSlider.max=Math.max(0,months.length-1);
-mobileMonthSlider.disabled=months.length===0;
-function syncMobileMonth(period) {
-  mobileMonthSlider.value=period.start;
-  mobileMonthSlider.setAttribute("aria-valuetext",period.year ? `${period.year} 年度，拖曳可切換單月` :
-    period.first.replace("-"," 年 ")+" 月");
-  byId("mobile-month-label").textContent=period.year ? `${period.year} 年度` : period.first.replace("-","/");
-}
-function selectMobileMonth() {
-  const month=months[Number(mobileMonthSlider.value)];
-  if(!month || month===monthSelect.value) return;
-  monthSelect.value=month;
-  monthSelect.dispatchEvent(new Event("change",{bubbles:true}));
-}
-mobileMonthSlider.addEventListener("input",selectMobileMonth);
-mobileMonthSlider.addEventListener("click",selectMobileMonth);
-const routeSelect=byId("route");
-routeSelect.title="停在這裡滾動可切換路線。若要查看全部路線，請點開清單選擇。";
-routeSelect.addEventListener("change",()=>resetData(false));
-enableWheelSelection(routeSelect);
-byId("route-stop-pattern").addEventListener("change",renderRouteStopList);
-byId("route-stop-list").addEventListener("click",e=>{
-  const station=routeStopPoints.get(e.target.closest("button")?.dataset.stopId);
-  if(!station) return;
-  cancelCameraMotion();
-  [view.x,view.y]=station.p;
-  view.scale=Math.max(view.scale,.15);
-  byId("view-name").textContent="沿途站牌｜"+station.name;
-  select(station);
-  invalidate(true);
-});
-byId("board-only-list").addEventListener("click",event=>{
-  const group=boardOnlyGroups.get(event.target.closest("button")?.dataset.boardStation);
-  const focus=boardingSelection(group);
-  if(!focus) return;
-  select(focus);
-  fitPoints([...group.ids].map(id=>data.nodes[id]),"上車站｜"+group.name);
-  if(compactMap.matches) setMobilePanel(false);
-  canvas.focus({preventScroll:true});
-});
-function clearSelection() {
-  for(const id of ["route","stop","destination"]) byId(id).value="";
-  monthSelect.value=defaultYear.year;
-  byId("station-search").value="";
-  select(null);
-  resetData(true,true);
-}
-for(const id of ["clear-selection","mobile-clear-selection"]) byId(id).addEventListener("click",clearSelection);
-byId("min-flow").addEventListener("input",updateFlowThreshold);
-const flowSlider=byId("min-flow"), flowButton=byId("flow-value"), flowInput=byId("flow-input");
-function nextFlowPreset(current) {
-  return flowPresets.find(value=>value>current) ?? flowPresets[0];
-}
-byId("mobile-flow-toggle").addEventListener("click",()=>{
-  finishFlowEdit(false);
-  flowSlider.value=nextFlowPreset(Number(flowSlider.value));
-  updateFlowThreshold();
-});
-byId("lower-flow").addEventListener("click",()=>{
-  flowSlider.value=byId("route").value==="105" ? 1 : edges.at(-1).n;
-  updateFlowThreshold();
-  flowSlider.focus();
-});
-flowButton.addEventListener("click",()=>{
-  flowInput.value=flowSlider.value;
-  flowButton.hidden=true;
-  flowInput.hidden=false;
-  flowInput.focus();
-  flowInput.select();
-});
-function finishFlowEdit(commit, returnFocus=false) {
-  if(flowInput.hidden) return;
-  const value=flowInput.value.trim();
-  if(commit && /^\d+$/.test(value)){
-    flowSlider.value=Math.max(Number(flowSlider.min),Math.min(Number(flowSlider.max),Number(value)));
-    updateFlowThreshold();
+function bindInputs() {
+  setInput(inputMode);
+  bindDesktopMap();
+  bindTouchMap();
+  document.addEventListener("pointerdown",event => {
+    const mode = event.pointerType==="mouse" ? "mouse" : event.pointerType==="touch" ? "touch" : inputMode;
+    if (mode!==inputMode) setInput(mode);
+  },true);
+  canvas.addEventListener("keydown",event => {
+    const moves = {ArrowUp:[0,50],ArrowDown:[0,-50],ArrowLeft:[50,0],ArrowRight:[-50,0]};
+    if (event.key==="Escape" && rotationAnchor) setRotationAnchor(null);
+    else if (moves[event.key]) {
+      const point = middle();
+      reposition(point,() => {},point.map((value,index) => value+moves[event.key][index]));
+    } else if (event.key==="+" || event.key==="=") zoom(1.3);
+    else if (event.key==="-") zoom(1/1.3);
+    else return;
+    event.preventDefault();
+  });
+  for (const button of document.querySelectorAll("[data-view]")) {
+    button.addEventListener("click",() => changeScope(button.dataset.view,true));
   }
-  flowInput.hidden=true;
-  flowButton.hidden=false;
-  if(returnFocus) flowButton.focus();
-}
-flowInput.addEventListener("blur",()=>finishFlowEdit(true));
-flowInput.addEventListener("keydown",e=>{
-  if(e.key!=="Enter" && e.key!=="Escape") return;
-  e.preventDefault();
-  finishFlowEdit(e.key==="Enter",true);
-});
-byId("station-search").addEventListener("input",()=>{
-  for(const field of Object.keys(stationFields)) renderStationOptions(field);
-});
-for(const field of Object.keys(stationFields)){
-  byId(field).addEventListener("change",e=>{
-    const group=stationGroups[field].get(e.target.value);
-    byId(field==="stop"?"destination":"stop").value="";
-    if(group){
-      cancelCameraMotion();
-      const axes=[0,1].map(axis=>group.members.map(p=>p.p[axis]));
-      const spans=axes.map(values=>Math.max(...values)-Math.min(...values));
-      [view.x,view.y]=axes.map(values=>(Math.max(...values)+Math.min(...values))/2);
-      const span=Math.hypot(...spans);
-      const maximumScale=span ? Math.min(view.w,view.h)*.55/span : 1.1;
-      view.scale=Math.min(maximumScale,Math.max(view.scale,.105));
-      byId("view-name").textContent=(field==="stop"?"上車站｜":"下車站｜")+group.name;
-      invalidate(true);
+  window.addEventListener("hashchange",() => changeScope(scopeFromHash()));
+  for (const button of byId("directions").children) {
+    button.addEventListener("click",() => {
+      directions[state.view] = button.dataset.direction;
+      updateScopeNote();
+      updateFilter();
+    });
+  }
+  bindMapButton("north",() => { setTouchRotate(false); camera.angle = 0; invalidate(); });
+  bindMapButton("top-view",() => { setTouchRotate(false); camera.angle = camera.pitch = 0; invalidate(); });
+  bindMapButton("tilt",() => { camera.pitch = camera.pitch>.2 ? 0 : inputMode==="mouse" ? desktopTilt : .92; invalidate(); });
+  bindMapButton("touch-view",() => { camera.pitch = camera.pitch>.2 ? 0 : .92; invalidate(); });
+  bindMapButton("zoom-in",() => zoom(1.35));
+  bindMapButton("zoom-out",() => zoom(1/1.35));
+  bindMapButton("legend-toggle",() => {
+    const button = byId("legend-toggle");
+    const open = button.closest(".map-legend").classList.toggle("legend-open");
+    button.setAttribute("aria-expanded",open);
+  });
+  const panel = byId("panel-toggle");
+  let panelStart = null, swipeTime = -Infinity;
+  panel.addEventListener("click",event => {
+    if (event.detail && performance.now()-swipeTime<400) return;
+    togglePanel(panel.getAttribute("aria-expanded")==="false");
+  });
+  panel.addEventListener("pointerdown",event => {
+    if (event.pointerType!=="touch" && event.pointerType!=="pen") return;
+    panelStart = event.clientY;
+    panel.setPointerCapture(event.pointerId);
+  });
+  panel.addEventListener("pointerup",event => {
+    if (panelStart!==null && Math.abs(event.clientY-panelStart)>24) {
+      swipeTime = performance.now();
+      togglePanel(event.clientY<panelStart);
     }
-    select(group||null);
+    panelStart = null;
   });
-}
-let rememberedTilt=.62;
-function resetTopView() {
-  if(view.pitch>=.1) rememberedTilt=view.pitch;
-  setCamera(0,0);
-}
-byId("top-view").addEventListener("click",resetTopView);
-byId("mobile-top-view").addEventListener("click",resetTopView);
-byId("tilted-view").addEventListener("click",()=>setCamera(view.a,rememberedTilt));
-byId("mobile-tilt").addEventListener("click",()=>{
-  if(view.pitch>.01){
-    if(view.pitch>=.1) rememberedTilt=view.pitch;
-    setCamera(view.a,0);
-  }else setCamera(view.a,rememberedTilt);
-});
-for(const [id,ratio] of [["mobile-zoom-in",1.25],["mobile-zoom-out",.8]]){
-  byId(id).addEventListener("click",()=>{
-    const center={x:view.w*.5,y:view.h*.53};
-    smoothMobileZoom(center,ratio,58);
+  panel.addEventListener("pointercancel",() => { panelStart = null; });
+  byId("panel-content").addEventListener("keydown",event => {
+    if (event.key==="Escape" && byId("frame").classList.contains("panel-open")) {
+      togglePanel(false);
+      panel.focus();
+    }
   });
-}
-byId("north").addEventListener("click",()=>setCamera(0,view.pitch));
-for(const id of ["heatmap-open","mobile-heatmap-open"]){
-  byId(id).addEventListener("click",()=>{
-    renderHeatmap();
-    byId("heatmap").showModal();
-  });
-}
-byId("labels").addEventListener("change",()=>invalidate());
-const panelToggle=byId("mobile-panel-toggle");
-const frame=map.parentElement;
-let sheetPress=null, skipSheetClick=false;
-function syncCompactControls() {
-  const combined=region===1;
-  frame.dataset.region=combined ? "combined" : regionHashes[region].slice(1);
-  const compassPlace=combined && compactMap.matches ? byId("mobile-compass") : map.querySelector(".hud");
-  if(byId("north").parentElement!==compassPlace) compassPlace.append(byId("north"));
-  const period=periods.get(monthSelect.value) || defaultYear;
-  quickPeriod.value=monthSelect.value;
-  byId("quick-period-label").textContent=(period.year ? `${period.year} 年度` : period.first.replace("-","/"))+" ▾";
-  const hasSelection=Boolean(selected || trackedLink);
-  byId("mobile-clear-selection").hidden=combined && !hasSelection;
-  const filters=["route","stop","destination"].filter(id=>byId(id).value).length;
-  const directSelection=selected?.boardingOnly || selected?.routeStopId || selected?.id || selected?.heatPair;
-  const count=filters+Number(Boolean(directSelection && !byId("stop").value && !byId("destination").value));
-  const open=panelToggle.getAttribute("aria-expanded")==="true";
-  byId("mobile-panel-action").textContent=open ? "收合篩選" :
-    combined ? count ? `篩選中 (${count})` : "篩選條件" : "展開篩選";
-}
-function setMobilePanel(open) {
-  frame.classList.toggle("panel-open",open);
-  panelToggle.setAttribute("aria-expanded",open);
-  syncCompactControls();
-}
-compactMap.addEventListener("change",syncCompactControls);
-panelToggle.addEventListener("click",event=>{
-  if(event.detail && skipSheetClick){skipSheetClick=false;return;}
-  setMobilePanel(panelToggle.getAttribute("aria-expanded")!=="true");
-});
-panelToggle.addEventListener("pointerdown",event=>{
-  skipSheetClick=false;
-  if(event.pointerType!=="touch") return;
-  sheetPress={x:event.clientX,y:event.clientY,id:event.pointerId};
-  panelToggle.setPointerCapture(event.pointerId);
-});
-panelToggle.addEventListener("pointerup",event=>{
-  if(sheetPress?.id!==event.pointerId) return;
-  const rx=event.clientX-sheetPress.x,ry=event.clientY-sheetPress.y;
-  sheetPress=null;
-  if(Math.abs(ry)<28 || Math.abs(ry)<Math.abs(rx)) return;
-  skipSheetClick=true;
-  setMobilePanel(ry<0);
-});
-panelToggle.addEventListener("pointercancel",()=>{sheetPress=null;});
-byId("panel-content").addEventListener("keydown",event=>{
-  if(event.key!=="Escape" || !panelToggle.offsetWidth || event.defaultPrevented) return;
-  setMobilePanel(false);
-  panelToggle.focus();
-});
-for(const button of byId("region-labels").children)
-  button.addEventListener("click",()=>setRegion(Number(button.dataset.region),true));
-const railDirectionButtons=byId("rail-directions").children;
-function refreshDirectionButtons() {
-  byId("rail-directions").hidden=region===1;
-  if(region===1) return;
-  for(const button of railDirectionButtons){
-    button.setAttribute("aria-pressed",button.dataset.direction===directionsByRegion[region]);
-    button.title=tripScope(button.dataset.direction);
+  byId("station-search").addEventListener("input",() => { updateOptions(); updateFilterChips(); });
+  for (const control of [controls.rent,controls.back]) {
+    control.addEventListener("change",() => {
+      const selected = endpoint(control.value);
+      const ids = [endpoint(controls.rent.value),endpoint(controls.back.value)].filter(id => id !== null);
+      focusStations(ids);
+      select(selected===null ? null : {station:stations[selected]});
+      updateFilter();
+    });
   }
-}
-for(const button of railDirectionButtons){
-  button.addEventListener("click",()=>{
-    const direction=button.dataset.direction;
-    if(region===1 || direction===directionsByRegion[region]) return;
-    directionsByRegion[region]=direction;
-    refreshDirectionButtons();
-    resetData(true,true);
+  for (const button of byId("profiles").children) {
+    button.addEventListener("click",() => changeProfile(button.dataset.profile));
+  }
+  byId("centre-view").addEventListener("click",() => {
+    changeScope("city",true);
+    chooseView("centre");
   });
+  controls.period.addEventListener("change",updatePeriod);
+  byId("previous-month").addEventListener("click",() => changeMonth(1));
+  byId("next-month").addEventListener("click",() => changeMonth(-1));
+  bindPeriodWheel();
+  byId("mobile-month").addEventListener("input",event => {
+    controls.period.value = monthValues[Number(event.target.value)];
+    updatePeriod();
+  });
+  const cycleRoute = byId("cycle-route");
+  cycleRoute.addEventListener("wheel",event => {
+    if (inputMode!=="mouse" || document.activeElement!==cycleRoute || event.ctrlKey || !event.deltaY) return;
+    event.preventDefault();
+    const next = clamp(cycleRoute.selectedIndex+Math.sign(event.deltaY),0,cycleRoute.options.length-1);
+    if (next===cycleRoute.selectedIndex) return;
+    cycleRoute.selectedIndex = next;
+    cycleRoute.dispatchEvent(new Event("change"));
+  },{passive:false});
+  for (const threshold of flowPresets) {
+    const button = node("button",fmt(threshold)+" 筆");
+    button.type = "button";
+    button.dataset.threshold = threshold;
+    button.addEventListener("click",() => setThreshold(threshold));
+    byId("flow-presets").append(button);
+  }
+  bindMapButton("mobile-flow",() => setThreshold(byId("mobile-flow").dataset.next));
+  byId("lower-flow").addEventListener("click",event => {
+    setThreshold(event.currentTarget.dataset.threshold);
+    controls.min.focus();
+  });
+  bindMapButton("map-flow-recovery",() => {
+    setThreshold(byId("map-flow-recovery").dataset.threshold);
+    canvas.focus();
+  });
+  controls.min.addEventListener("input",applyThreshold);
+  controls.min.addEventListener("change",() => {
+    applyThreshold();
+    controls.min.value = profileThresholds[state.profile];
+  });
+  byId("heat-open").addEventListener("click",heatmap);
+  const dialog = byId("heat");
+  heatSide.addEventListener("change",() => { if (dialog.open) dialog.close(); });
+  dialog.addEventListener("keydown",event => {
+    if (event.key==="Escape" && dialog.classList.contains("heat-side")) dialog.close();
+  });
+  for (const button of byId("matrix-modes").children) {
+    button.addEventListener("click",() => {
+      state.matrixMode = button.dataset.matrix;
+      heatmap();
+    });
+  }
+  byId("paths").addEventListener("change",() => {
+    if (!byId("paths").checked) {
+      byId("cycle-route").value = "";
+      changeRoute("");
+    }
+    invalidate();
+  });
+  byId("labels").addEventListener("change",invalidate);
+  byId("show-links").addEventListener("change",applyThreshold);
+  byId("show-loops").addEventListener("change",applyThreshold);
+  cycleRoute.addEventListener("change",event => changeRoute(event.target.value));
 }
-const regionFromUrl=()=>Math.max(0,regionHashes.indexOf(location.hash));
-window.addEventListener("hashchange",()=>setRegion(regionFromUrl()));
-referencePoints=[...new Set(baseLinks.flatMap(e=>[e.a,e.b]))].map(id=>data.nodes[id]);
-const yearOptions=document.createElement("optgroup");
-yearOptions.label="年度";
-yearOptions.append(...years.map(period=>option(period.year,
-  `${period.year} 年度（${period.first.replace("-","/")}–${period.last.replace("-","/")}）`)));
-const monthOptions=document.createElement("optgroup");
-monthOptions.label="單月";
-monthOptions.append(...months.map(month=>option(month,month.replace("-"," 年 ")+" 月")));
-monthSelect.replaceChildren(yearOptions,monthOptions);
-quickPeriod.replaceChildren(yearOptions.cloneNode(true),monthOptions.cloneNode(true));
-monthSelect.value=defaultYear.year;
-byId("osm-credit").hidden=!data.osm;
-resetData(true);
-setRegion(regionFromUrl());
-new ResizeObserver(resize).observe(map);
+
+function init() {
+  if (!data || !base?.site?.length || !ctx) {
+    byId("map-status").textContent = "無法載入地圖。請確認網站的資料檔與主頁放在一起。";
+    return;
+  }
+  const farthestColour = arcPalette.at(-1)[0];
+  byId("arc-ramp").style.background = "linear-gradient(90deg,"+arcPalette.map(([metres,rgb]) =>
+    "rgb("+rgb+") "+(100*metres/farthestColour)+"%"
+  ).join(",")+")";
+  const [lon0,lat0] = [120.22,23.0];
+  const rail = [(120.21292-lon0)*111320*Math.cos(lat0*Math.PI/180),(22.99714-lat0)*111195];
+  const siteRings = base.site.flat();
+  const siteLabel = centroidLabel(base.site);
+  cityViews.rail = [...rail,6300];
+  cityViews.base = [...siteLabel,7600];
+  geometry = {
+    districts:pathsToCanvas(base.districts.flatMap(([,polygons]) => polygons.flat()),true),
+    labels:base.districts.map(([name,polygons]) => [name,centroidLabel(polygons)]),
+    roads:pathsToCanvas(base.roads),
+    rail:pathsToCanvas(base.rail),
+    hsrail:pathsToCanvas(base.hsrail),
+    site:pathsToCanvas(siteRings,true),
+    siteLabel,
+    osm:osm?.geometry ? Object.fromEntries(Object.entries(osm.geometry).map(([key,paths]) => [
+      key,osmPaths(paths,["water","parks","buildings"].includes(key)),
+    ])) : null,
+    routes:data.paths.map(([name,town,,paths]) => {
+      const points = paths.flat();
+      const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+      return {name,town,paths,shape:pathsToCanvas(paths),
+        bounds:[Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)]};
+    }),
+  };
+  byId("osm-credit").hidden = !geometry.osm;
+  const baseStations = new Set(), railStations = new Set();
+  for (const station of stations) {
+    if (nearSite(station.p,geometry.site,siteRings,scopeRadius)) baseStations.add(station.id);
+    if (Math.hypot(station.p[0]-rail[0],station.p[1]-rail[1])<=scopeRadius) railStations.add(station.id);
+  }
+  scopeStations.set("base",baseStations);
+  scopeStations.set("rail",railStations);
+  for (const route of geometry.routes) {
+    if (!routeGroups.has(route.name)) routeGroups.set(route.name,[]);
+    routeGroups.get(route.name).push(route);
+  }
+  byId("cycle-route").append(new Option("查看全部自行車道",""),
+    ...[...routeGroups.keys()].sort((a,b) => a.localeCompare(b,"zh-TW")).map(name => new Option(name,name)));
+  const districtFootprints = base.districts.map(([name,polygons]) => [name,pathsToCanvas(polygons.flat(),true)]);
+  for (const station of stations) {
+    if (!station.district) {
+      const district = districtFootprints.find(([,shape]) => ctx.isPointInPath(shape,...station.p,"evenodd"));
+      station.district = district?.[0] || "";
+    }
+  }
+  const monthTitle = month => month.replace("-"," 年 ")+" 月";
+  const all = [...data.months];
+  const trailing = all.at(-1);
+  const annual = node("optgroup");
+  annual.label = "票證期間";
+  for (const [index,[,start,end,days]] of data.archives.entries()) {
+    const key = "period-"+index;
+    const title = start+" ～ "+end;
+    periods.set(key,{title,months:all.filter(month => month>=start.slice(0,7) && month<=end.slice(0,7))});
+    annual.append(new Option(title,key));
+    byId("archive-ranges").append(node("li",title+"（來源涵蓋 "+fmt(days)+" 天）"));
+  }
+  periods.set("all",{title:all[0]+" ～ "+trailing,months:all});
+  monthValues.push("all",...Array.from(annual.children,option => option.value),...all);
+  byId("mobile-month").max = monthValues.length-1;
+  annual.append(new Option("全部 "+all.length+" 個月","all"));
+  const monthly = node("optgroup");
+  monthly.label = "依月份";
+  for (const month of all.slice().reverse()) {
+    const title = monthTitle(month);
+    periods.set(month,{title,months:[month]});
+    monthly.append(new Option(title,month));
+  }
+  controls.period.append(annual,monthly);
+  controls.period.value = trailing;
+  byId("data-note").textContent = "臺南市 YouBike 站點 "+fmt(stations.length)+" 站（"+data.stationSnapshot+
+    "）、臺南市自行車道 "+fmt(data.paths.length)+" 個路段、公共自行車電子票證資料（TO1A）3 份。";
+  updateOptions();
+  bindInputs();
+  if (inputMode==="mouse") camera.pitch = desktopTilt;
+  new ResizeObserver(resize).observe(byId("stage"));
+  resize();
+  changeScope(scopeFromHash());
+  updatePeriod();
+}
+
+init();
