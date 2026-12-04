@@ -27,6 +27,7 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
 .route-key{display:flex;align-items:center;gap:8px;margin:0 0 10px;color:var(--muted);font-size:.84rem}.route-key[hidden]{display:none}.route-swatch{width:16px;height:6px;border-radius:3px;background:var(--route-color);flex:none}
 .station-route-key{display:flex;flex-wrap:wrap;gap:6px 14px;list-style:none;margin:0 0 10px;padding:0;color:var(--muted);font-size:.84rem}.station-route-key[hidden]{display:none}.station-route-key li{display:flex;align-items:center;gap:6px}
 .route-stops{margin-top:8px;padding:6px 9px;border:1px solid #3d5552;border-radius:6px}.route-stops summary{cursor:pointer;color:#e8dcff}.route-stops ol{margin:5px 0 2px;padding-left:27px;max-height:230px;overflow:auto}.route-stops li{padding:2px 0;color:var(--muted)}.route-stops li button{padding:2px 5px;border:0;background:transparent}.route-stops li button:hover{background:#293a3d}.dot.route-stop{border-color:#d5c4fa;background:#3e3652}
+.board-only-card{margin-top:16px;border:1px solid #64533b;border-radius:9px;background:#26251d;padding:11px 12px}.board-only-card h2{margin:0 0 4px;font-size:.95rem;color:#ffe5ab}.board-only-card .definition{margin-top:6px}.board-only-card details{margin-top:8px}.board-only-card summary{cursor:pointer}.board-only-card ol{margin:5px 0 0;padding-left:21px;max-height:220px;overflow:auto}.board-only-card li button{min-height:36px;padding:5px 2px;border:0;background:transparent;text-align:left}.board-only-card li button:hover{color:#ffe5ab;text-decoration:underline}
 .panel-details{margin-top:8px}.panel-details summary{cursor:pointer;color:#c9e6df;font-size:.9rem}.panel-details p{margin-top:7px}#station-search{width:100%;padding:6px 9px;border-radius:6px;border:1px solid #3d5552;background:#1a292a;color:var(--text);font:inherit}
 #lower-flow{margin-top:6px;font-size:.85rem;color:#b7f4da}.heat-cell-action{display:block;width:100%;border:0;border-radius:2px;padding:1px 2px;background:transparent;color:inherit}.heat-cell-action:hover{background:#ffffff24;outline:1px solid currentColor}.heat-head form{flex:none}
 .panel-summary{height:296px;display:grid;grid-template-rows:minmax(0,1fr) auto;gap:12px}
@@ -38,7 +39,8 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
 .heat-grid td{border-radius:4px;white-space:nowrap}.heat-grid .heat-total{text-align:right;font-weight:bold;color:#c3f1de}.heat-grid tfoot th,.heat-grid tfoot td{border-top:1px solid var(--line)}
 .heat-legend{display:flex;flex-wrap:wrap;gap:5px 12px;color:var(--muted);font-size:.8rem}.heat-key::before{content:"";display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:5px;background:var(--swatch)}
 @media(max-width:540px){.heat-grid th:first-child{min-width:94px;max-width:104px;overflow-wrap:anywhere}.heat-head h2{font-size:1.12rem}}
-.mobile-map-tools,.mobile-filter-tools,.mobile-month-display,.mobile-panel-toggle{display:none}
+.mobile-map-tools,.mobile-filter-tools,.mobile-month-display,.mobile-panel-toggle,.mobile-dock,.quick-period,.quick-limit-label,.mobile-heat{display:none}
+#mobile-compass:empty{display:none}
 @media(max-width:768px), (pointer:coarse) and (max-height:500px){
  .frame{--dock-height:calc(54px + env(safe-area-inset-bottom));height:100dvh;min-height:0;overscroll-behavior:none}
  .stage{inset:0 0 var(--dock-height);overflow:hidden}
@@ -61,6 +63,7 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
  .mobile-link-info{color:var(--text);font-weight:normal}.mobile-link-info strong,.mobile-link-info span{white-space:nowrap}
  .panel{z-index:4;inset:auto 0 0;width:auto;height:var(--dock-height);padding:0 max(12px,env(safe-area-inset-right)) env(safe-area-inset-bottom) max(12px,env(safe-area-inset-left));border:1px solid var(--line);border-bottom:0;border-radius:15px 15px 0 0;overflow:hidden;display:flex;flex-direction:column}
  .frame.panel-open .panel{height:min(72dvh,590px);box-shadow:0 -10px 32px #0007}
+ .mobile-dock{display:flex;align-items:center;gap:8px;flex:none}
  .mobile-panel-toggle{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:7px;min-height:53px;width:100%;padding:13px 3px 3px;border:0;background:transparent;text-align:left;touch-action:none;position:relative;flex:none}
  .mobile-panel-toggle:hover{background:transparent}.mobile-panel-toggle:active{background:#24403c}.mobile-panel-toggle::before{content:"";position:absolute;top:6px;left:50%;width:32px;height:3px;transform:translateX(-50%);border-radius:3px;background:#70918b}
  #mobile-panel-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:bold}#mobile-panel-action{color:#b7f4da;font-size:.84rem}
@@ -75,6 +78,21 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
 }
 @media(pointer:coarse) and (orientation:landscape) and (max-height:500px){.region-control{top:max(8px,env(safe-area-inset-top))}#view-name,#camera-status{max-width:max(72px,calc(50% - 184px))}.mobile-map-tools{flex-direction:row;align-items:flex-end;bottom:26px}.mobile-filter-tools{bottom:26px}.mobile-month-display{padding-right:152px}}
 @media(max-width:480px) and (max-height:620px){.mobile-map-tools{flex-direction:row;align-items:flex-end}#mobile-month-slider{height:132px}.mobile-month-display{text-align:left;padding-left:max(53px,calc(23% - 25px));padding-right:148px}}
+@media(max-width:768px), (pointer:coarse) and (max-height:500px){
+ .frame[data-region="combined"] .region-control{top:max(8px,env(safe-area-inset-top))}
+ .frame[data-region="combined"] #view-name{visibility:hidden}
+ .frame[data-region="combined"] .mobile-filter-tools{top:calc(max(8px,env(safe-area-inset-top)) + 56px);bottom:auto;right:max(10px,env(safe-area-inset-right));display:flex;flex-wrap:wrap;flex-direction:row;justify-content:flex-start;align-items:center}
+ .frame[data-region="combined"] .mobile-filter-tools button,.frame[data-region="combined"] .quick-period{width:auto;height:44px;padding:0 11px;display:inline-flex;gap:4px;align-items:center;white-space:nowrap;border-radius:22px}
+ .frame[data-region="combined"] .quick-period{display:inline-flex;position:relative;pointer-events:auto;color:#b7f4da;background:#131e22f5;border:1px solid #3d5552;font-weight:bold}
+ .quick-period select{position:absolute;inset:0;opacity:0;cursor:pointer;font-size:16px}.quick-period:focus-within{outline:2px solid #83efde}
+ .frame[data-region="combined"] .quick-limit-label{display:inline}.frame[data-region="combined"] .mobile-flow-toggle small,.frame[data-region="combined"] #mobile-clear-selection br{display:none}
+ .frame[data-region="combined"] #mobile-clear-selection{order:2}.frame[data-region="combined"] #mobile-clear-selection[hidden]{display:none}.frame[data-region="combined"] #mobile-clear-selection::before{content:"×"}
+ .frame[data-region="combined"] .mobile-map-tools{top:50%;bottom:auto;transform:translateY(-50%);flex-direction:column;align-items:center}
+ .frame[data-region="combined"] .mobile-month-control,.frame[data-region="combined"] #mobile-top-view{display:none}
+ .frame[data-region="combined"] .mobile-month-display{padding:0 54px;text-align:center}.frame[data-region="combined"] .mobile-month-display:has(#mobile-link-info[hidden]){display:none}
+ .frame[data-region="combined"] .mobile-panel-toggle{display:flex;min-width:0;flex:1}.frame[data-region="combined"] #mobile-panel-title{display:none}
+ .frame[data-region="combined"] .mobile-heat{display:block;height:44px;padding-inline:14px;white-space:nowrap}
+}
 </style>
 <main class="frame">
  <div class="stage" id="stage">
@@ -95,10 +113,12 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
    </div>
   </div>
   <div class="mobile-filter-tools" role="group" aria-label="快速篩選">
+   <div class="quick-period"><span id="quick-period-label" aria-hidden="true"></span><select id="quick-period" aria-label="快速切換統計月份"></select></div>
    <button type="button" id="mobile-clear-selection" aria-label="清除選取">清除<br>選取</button>
-   <button type="button" class="mobile-flow-toggle" id="mobile-flow-toggle" aria-label="連線最低人次 50，點按切換至 150 人次"><span id="mobile-flow-value">50</span><small>人次</small></button>
+   <button type="button" class="mobile-flow-toggle" id="mobile-flow-toggle" aria-label="連線最低人次 50，點按切換至 150 人次"><span class="quick-limit-label">門檻 ≥</span><span id="mobile-flow-value">50</span><small>人次</small></button>
   </div>
   <div class="mobile-map-tools" role="group" aria-label="地圖月份、視角與縮放">
+   <div id="mobile-compass"></div>
    <div class="mobile-orientation-tools">
     <div class="mobile-month-control">
      <span aria-hidden="true">月份</span><input id="mobile-month-slider" type="range" min="0" max="0" value="0" step="1" aria-label="統計月份" aria-valuetext="全年">
@@ -119,9 +139,9 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
   <div id="tip" class="tip" hidden></div>
  </div>
  <aside class="panel">
-  <button type="button" id="mobile-panel-toggle" class="mobile-panel-toggle" aria-expanded="false" aria-controls="panel-content">
+  <div class="mobile-dock"><button type="button" id="mobile-panel-toggle" class="mobile-panel-toggle" aria-expanded="false" aria-controls="panel-content">
    <span id="mobile-panel-title">南臺南副都心</span><span id="mobile-panel-action">展開篩選</span>
-  </button>
+  </button><button type="button" class="mobile-heat" id="mobile-heatmap-open" aria-haspopup="dialog">熱圖</button></div>
   <div id="panel-content" class="panel-content">
   <header class="panel-summary">
    <div class="panel-summary-copy" tabindex="0" role="group" aria-label="公車旅次摘要">
@@ -141,11 +161,6 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
    <label for="route">路線</label>
    <select id="route"></select>
    <p id="reform-status" class="definition" style="margin-top:6px"></p>
-   <details id="board-only" class="route-stops" hidden>
-    <summary id="board-only-total">僅有上車資料</summary>
-    <p class="definition">這些紀錄只有上車站。站名相同的人次合計。</p>
-    <ol id="board-only-list"></ol>
-   </details>
    <details id="route-stops" class="route-stops" hidden>
     <summary id="route-stop-summary">沿途站牌</summary>
     <p id="route-stop-source" class="definition"></p>
@@ -174,6 +189,12 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
    </details>
    <label class="chk"><input type="checkbox" id="labels">顯示所有上車站名</label>
   </section>
+  <section id="board-only" class="board-only-card" aria-labelledby="board-only-heading">
+   <h2 id="board-only-heading">未記錄下車站的上車人次</h2>
+   <p id="board-only-total"></p>
+   <p class="definition">這些人次只計入上車統計。地圖弧線和熱圖使用上下車站均可辨識的紀錄。</p>
+   <details id="board-only-details" hidden><summary>依上車站查看（同名站合計）</summary><ol id="board-only-list"></ol></details>
+  </section>
   <section aria-label="圖例">
    <p id="route-key" class="route-key" hidden><i id="route-swatch" class="route-swatch" aria-hidden="true"></i><span id="route-key-label"></span></p>
    <details class="panel-details"><summary>地圖圖例</summary>
@@ -196,6 +217,6 @@ canvas.rotating{cursor:move}#camera-status{color:#b7f4da;text-shadow:0 1px 4px #
  <div id="heat-grid" class="heat-scroll" tabindex="0" aria-label="可捲動的公車起訖矩陣"></div>
  <div id="heat-legend" class="heat-legend"></div>
 </dialog>
-<script defer src="station-data.js?v=to1a-36-months"></script>
-<script defer src="map.js?v=station-route-focus"></script>
+<script defer src="station-data.js?v=combined-boardings"></script>
+<script defer src="map.js?v=combined-controls"></script>
 </html>

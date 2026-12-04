@@ -41,6 +41,7 @@ const railStationIds=new Set(["rail-north","rail-south","rail-a","rail-b","rail-
 const directionUnits={out:"上車人次",both:"公車旅次",in:"下車人次"};
 let edges = [], points = [], visibleLines = [], visiblePoints = [], selected = null;
 let stationSelection=null;
+let boardOnlyGroups=new Map();
 let trackedLink=null;
 let shownEdges = [];
 let stopPatterns=[], routeStopPoints=new Map(), visibleRouteStops=[];
@@ -123,7 +124,7 @@ function renderHeatmap() {
   grid.replaceChildren();
   byId("heat-meta").textContent=[byId("period-label").textContent,
     ...(!route.value?[route.textContent]:[]),byId("totals").textContent].join(" · ");
-  byId("heat-note").textContent="列為上車站，欄為下車站。同名站位合計，列出前 14 個上車站，其餘合併。"+
+  byId("heat-note").textContent="僅計入上下車站均可辨識的票證紀錄。列為上車站，欄為下車站。同名站位合計，列出前 14 個上車站，其餘合併。"+
     (route.value==="105" ? "本表含依指定規則歸入 105 的舊 5 路紀錄。" : "")+"點選單一站對的人次可在地圖定位。";
   if(!edges.length){
     grid.textContent=byId("summary").textContent;
@@ -240,30 +241,48 @@ function periodCount(monthly=[], period) {
   return count;
 }
 
-function regionalBoardOnly() {
-  const areas=data.boardOnly || [[],[]];
+function regionalBoardRecords(areas=[[],[]]) {
   return region===1 ? areas.flat() : areas[region===0 ? 0 : 1];
 }
 
 function updateBoardOnly(period, route, familyRoutes) {
-  const counts=new Map();
-  for(const record of regionalBoardOnly()){
-    if(route && !(familyRoutes || [route]).includes(record.r)) continue;
+  boardOnlyGroups=new Map();
+  const applies=record=>!route || (familyRoutes || [route]).includes(record.r);
+  for(const record of regionalBoardRecords(data.boardOnly).filter(applies)){
     const count=periodCount(record.monthly,period);
     if(!count) continue;
-    const name=stationKey(record.name);
-    counts.set(name,(counts.get(name)||0)+count);
+    const key=stationKey(record.name);
+    if(!boardOnlyGroups.has(key)) boardOnlyGroups.set(key,{key,name:record.name,count:0,ids:new Set()});
+    const group=boardOnlyGroups.get(key);
+    group.count+=count;
+    for(let index=period.start;index<=period.end;index++){
+      for(const id of record.sites?.[index]||[]) group.ids.add(id);
+    }
   }
-  const section=byId("board-only");
-  section.hidden=!counts.size;
-  byId("board-only-total").textContent="僅有上車資料 · "+format.format([...counts.values()].reduce((a,b)=>a+b,0))+" 人次";
-  const items=[...counts].sort((a,b)=>b[1]-a[1] || a[0].localeCompare(b[0],"zh-Hant"));
-  byId("board-only-list").replaceChildren(...items.map(([station,count])=>{
+  const items=[...boardOnlyGroups.values()].sort((a,b)=>b.count-a.count || a.name.localeCompare(b.name,"zh-Hant"));
+  const total=items.reduce((sum,group)=>sum+group.count,0);
+  const boardings=regionalBoardRecords(data.boardTotals).filter(applies)
+    .reduce((sum,record)=>sum+periodCount(record.monthly,period),0);
+  const share=new Intl.NumberFormat("zh-TW",{style:"percent",maximumFractionDigits:1});
+  byId("board-only-total").textContent=total ? `共 ${format.format(total)} 人次`+
+    (boardings ? `（占總上車量 ${share.format(total/boardings)}）` : "") : "目前篩選條件下無僅上車紀錄";
+  byId("board-only").hidden=region!==1 && !total;
+  const details=byId("board-only-details");
+  details.hidden=!total;
+  if(!total) details.open=false;
+  byId("board-only-list").replaceChildren(...items.map(group=>{
     const li=document.createElement("li");
-    li.textContent=station+" · "+format.format(count)+" 人次";
+    const text=group.name+" · "+format.format(group.count)+" 人次";
+    if(group.ids.size){
+      const button=document.createElement("button");
+      button.type="button";
+      button.dataset.boardStation=group.key;
+      button.textContent=text;
+      li.append(button);
+    }else li.textContent=text+"（站位待確認）";
     return li;
   }));
-  return counts.size>0;
+  return total>0;
 }
 
 function updateRailScope(period, route) {
@@ -329,6 +348,7 @@ function setRegion(index, updateUrl=false) {
   document.title=regionTitles[index]+"公車起訖圖";
   for(const button of byId("region-labels").children)
     button.setAttribute("aria-pressed",Number(button.dataset.region)===index);
+  syncCompactControls();
 }
 
 function updateFlowThreshold() {
@@ -350,6 +370,7 @@ function updateFlowThreshold() {
   lower.hidden=!!shownEdges.length || !edges.length;
   if(!lower.hidden) lower.textContent=byId("route").value==="105" ? "顯示全部歸類連線" :
     `降至 ${format.format(edges.at(-1).n)} 人次`;
+  syncCompactControls();
   invalidate();
 }
 
@@ -424,7 +445,7 @@ function resetData(rebuildRoutes, preserveView=false) {
   const two=routePeriod(secondRouteReform,period);
   const countFor=edge=>periodCount(edge.monthly,period);
   const availableRoutes=new Set(records.filter(e=>countFor(e)>0).map(e=>e.r));
-  const availableBoardRoutes=new Set(regionalBoardOnly().filter(e=>periodCount(e.monthly,period)>0).map(e=>e.r));
+  const availableBoardRoutes=new Set(regionalBoardRecords(data.boardOnly).filter(e=>periodCount(e.monthly,period)>0).map(e=>e.r));
   const hasAssigned105=assigned105.some(e=>countFor(e)>0);
   byId("period-label").textContent=period.year ? `${period.first.replace("-","/")}/01 – ${period.last.replace("-","/")}/31` :
     period.first.replace("-"," 年 ")+" 月";
@@ -513,6 +534,8 @@ function resetData(rebuildRoutes, preserveView=false) {
   const link=previousLink ? resolveTrackedLink(previousLink,period) : null;
   if(link){
     if(link.edge) matched={edge:link.edge};
+  }else if(previousSelection?.boardingOnly){
+    matched=boardingSelection(boardOnlyGroups.get(previousSelection.key));
   }else if(previousSelection?.field){
     matched=stationGroups[previousSelection.field].get(previousSelection.key) || null;
   }else if(previousSelection?.routeStopId){
@@ -759,6 +782,14 @@ function draw(time) {
     }
     visiblePoints.push({p,x,y});
   }
+  if(selected?.boardingOnly){
+    for(const pin of selected.ids){
+      const [x,y]=projected(data.nodes[pin].p);
+      ctx.beginPath();ctx.arc(x,y,8,0,Math.PI*2);
+      ctx.fillStyle="#e2a44840";ctx.strokeStyle="#ffe5ab";ctx.lineWidth=2;
+      ctx.fill();ctx.stroke();
+    }
+  }
   ctx.textAlign="left";ctx.font='12px "Microsoft JhengHei",sans-serif';
   const hubPoint=p=>region && railStationIds.has(p.id);
   const ranked=[...visiblePoints].sort((a,b)=>Number(Boolean(hubPoint(b.p)))-Number(Boolean(hubPoint(a.p))) ||
@@ -814,6 +845,7 @@ function find(x,y,lineRadius=5) {
 }
 
 function description(obj) {
+  if(obj.boardingOnly) return [obj.name,`${format.format(obj.count)} 人次未記錄下車站`];
   if(obj.heatPair){
     const {start,end,count,links}=obj.heatPair;
     return [start+" → "+end,format.format(count)+" 人次 · "+format.format(links.size)+" 條連線"];
@@ -946,7 +978,7 @@ function select(obj, keepLink=false) {
   if(obj){
     const [title,line]=description(obj), heading=document.createElement("strong");
     heading.textContent=title;detail.append(heading,line);
-    if(stationSelection){
+    if(stationSelection && !obj.boardingOnly){
       const summary=document.createElement("div");
       summary.textContent=stationSelection.links.size ?
         `${format.format(stationSelection.links.size)} 條連線 · ${format.format(stationSelection.names.length)} 條路線` :
@@ -963,6 +995,10 @@ function select(obj, keepLink=false) {
   updateFlowThreshold();
 }
 
+function boardingSelection(group) {
+  return group?.ids.size ? {...group,boardingOnly:true,side:"out"} : null;
+}
+
 function focusHeatPair(start, end) {
   const matching=edges.filter(edge=>heatStation(edge.a)===start && heatStation(edge.b)===end);
   if(!matching.length) return;
@@ -972,6 +1008,7 @@ function focusHeatPair(start, end) {
   const representative=matching.at(-1);
   renderStationOptions("stop",stationKey(data.nodes[representative.a].name));
   renderStationOptions("destination",stationKey(data.nodes[representative.b].name));
+  syncCompactControls();
   fitPoints([...ids].map(id=>data.nodes[id]),"熱圖站對｜"+start+" → "+end);
   byId("heatmap").close();
   if(byId("mobile-panel-toggle").offsetWidth) setMobilePanel(false);
@@ -991,6 +1028,7 @@ function selectMapHit(hit) {
   }
   renderStationOptions("stop",stationKey(data.nodes[edge.a].name));
   renderStationOptions("destination",stationKey(data.nodes[edge.b].name));
+  syncCompactControls();
 }
 
 function translateView(dx,dy) {
@@ -1331,8 +1369,13 @@ function enableWheelSelection(control, wheelValues) {
 }
 
 const monthSelect=byId("month");
+const quickPeriod=byId("quick-period");
 monthSelect.title="滾輪只切換單月，從年度首次滾動會跳到 2023 年 11 月。";
 monthSelect.addEventListener("change",()=>resetData(true,true));
+quickPeriod.addEventListener("change",()=>{
+  monthSelect.value=quickPeriod.value;
+  monthSelect.dispatchEvent(new Event("change",{bubbles:true}));
+});
 enableWheelSelection(monthSelect,months);
 const mobileMonthSlider=byId("mobile-month-slider");
 mobileMonthSlider.max=Math.max(0,months.length-1);
@@ -1365,6 +1408,15 @@ byId("route-stop-list").addEventListener("click",e=>{
   byId("view-name").textContent="沿途站牌｜"+station.name;
   select(station);
   invalidate(true);
+});
+byId("board-only-list").addEventListener("click",event=>{
+  const group=boardOnlyGroups.get(event.target.closest("button")?.dataset.boardStation);
+  const focus=boardingSelection(group);
+  if(!focus) return;
+  select(focus);
+  fitPoints([...group.ids].map(id=>data.nodes[id]),"上車站｜"+group.name);
+  if(compactMap.matches) setMobilePanel(false);
+  canvas.focus({preventScroll:true});
 });
 function clearSelection() {
   for(const id of ["route","stop","destination"]) byId(id).value="";
@@ -1455,19 +1507,39 @@ for(const [id,ratio] of [["mobile-zoom-in",1.25],["mobile-zoom-out",.8]]){
   });
 }
 byId("north").addEventListener("click",()=>setCamera(0,view.pitch));
-byId("heatmap-open").addEventListener("click",()=>{
-  renderHeatmap();
-  byId("heatmap").showModal();
-});
+for(const id of ["heatmap-open","mobile-heatmap-open"]){
+  byId(id).addEventListener("click",()=>{
+    renderHeatmap();
+    byId("heatmap").showModal();
+  });
+}
 byId("labels").addEventListener("change",()=>invalidate());
 const panelToggle=byId("mobile-panel-toggle");
 const frame=map.parentElement;
 let sheetPress=null, skipSheetClick=false;
+function syncCompactControls() {
+  const combined=region===1;
+  frame.dataset.region=combined ? "combined" : regionHashes[region].slice(1);
+  const compassPlace=combined && compactMap.matches ? byId("mobile-compass") : map.querySelector(".hud");
+  if(byId("north").parentElement!==compassPlace) compassPlace.append(byId("north"));
+  const period=periods.get(monthSelect.value) || defaultYear;
+  quickPeriod.value=monthSelect.value;
+  byId("quick-period-label").textContent=(period.year ? `${period.year} 年度` : period.first.replace("-","/"))+" ▾";
+  const hasSelection=Boolean(selected || trackedLink);
+  byId("mobile-clear-selection").hidden=combined && !hasSelection;
+  const filters=["route","stop","destination"].filter(id=>byId(id).value).length;
+  const directSelection=selected?.boardingOnly || selected?.routeStopId || selected?.id || selected?.heatPair;
+  const count=filters+Number(Boolean(directSelection && !byId("stop").value && !byId("destination").value));
+  const open=panelToggle.getAttribute("aria-expanded")==="true";
+  byId("mobile-panel-action").textContent=open ? "收合篩選" :
+    combined ? count ? `篩選中 (${count})` : "篩選條件" : "展開篩選";
+}
 function setMobilePanel(open) {
   frame.classList.toggle("panel-open",open);
   panelToggle.setAttribute("aria-expanded",open);
-  byId("mobile-panel-action").textContent=open ? "收合篩選" : "展開篩選";
+  syncCompactControls();
 }
+compactMap.addEventListener("change",syncCompactControls);
 panelToggle.addEventListener("click",event=>{
   if(event.detail && skipSheetClick){skipSheetClick=false;return;}
   setMobilePanel(panelToggle.getAttribute("aria-expanded")!=="true");
@@ -1523,6 +1595,7 @@ const monthOptions=document.createElement("optgroup");
 monthOptions.label="單月";
 monthOptions.append(...months.map(month=>option(month,month.replace("-"," 年 ")+" 月")));
 monthSelect.replaceChildren(yearOptions,monthOptions);
+quickPeriod.replaceChildren(yearOptions.cloneNode(true),monthOptions.cloneNode(true));
 monthSelect.value=defaultYear.year;
 byId("osm-credit").hidden=!data.osm;
 resetData(true);
