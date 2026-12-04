@@ -15,6 +15,9 @@ const byId = id => document.getElementById(id);
 const canvas = byId("map"), ctx = canvas.getContext("2d");
 const base = document.createElement("canvas"), bg = base.getContext("2d");
 const routeCanvas = document.createElement("canvas"), routeContext = routeCanvas.getContext("2d");
+const overviewCanvas=document.createElement("canvas"), overviewContext=overviewCanvas.getContext("2d");
+const overviewSize={width:145,height:174};
+let overviewContent={stops:[],shapes:[]}, overviewDirty=true;
 const groundPaths = new WeakMap();
 const map = byId("stage"), format = new Intl.NumberFormat("zh-TW");
 const palette = [[0,[52,205,232]],[800,[112,230,181]],[3000,[247,221,116]],[9000,[249,151,70]]];
@@ -49,6 +52,7 @@ const routeShapes=(data.routeShapes || []).map(route=>({...route,paths:Object.va
 const regionalRouteShapes=[...routeShapes,...(data.railRouteShapes||[]).map(route=>
   ({...route,paths:Object.values(route.directions).flat()}))];
 const routeShapeByName=new Map(regionalRouteShapes.map(shape=>[shape.name,shape]));
+const baseOverviewRoutes=[...routeShapes.map(shape=>shape.name),routeReforms.three.before,routeReforms.five.before];
 const legacyRouteColors={"舊2":"#dda7f1","舊3":"#f7a7b1",[routeReforms.five.before]:"#f3c693"};
 const routeOpacity=.2;
 let selectedRouteShape=null;
@@ -429,6 +433,13 @@ function periodStopPatterns(route, period) {
     !pattern.era || (pattern.era==="before" ? period.first<="2026-03" : period.last>="2026-03"));
 }
 
+function routeAvailableDuring(route,period) {
+  if(route==="107") return period.last>="2026-03";
+  if(route==="舊1") return period.first<="2025-08";
+  if(route==="101") return period.last>="2025-08";
+  return true;
+}
+
 function resetData(rebuildRoutes, preserveView=false) {
   cancelCameraMotion();
   const previousSelection = preserveView ? selected : null;
@@ -455,10 +466,7 @@ function resetData(rebuildRoutes, preserveView=false) {
     const routes = [...new Set([...records.map(e=>e.r),...(region ? data.railRouteNames : [])])]
       .sort((a,b)=>a.localeCompare(b,"zh-Hant",{numeric:true}));
     const groupedRoutes=new Set(["102","舊2","103","舊3",routeReforms.five.before,...routeReforms.five.after]);
-    const otherRoutes=routes.filter(r=>!groupedRoutes.has(r) &&
-      (r!=="107" || period.last>="2026-03") &&
-      (r!=="舊1" || period.first<="2025-08") &&
-      (r!=="101" || period.last>="2025-08"));
+    const otherRoutes=routes.filter(r=>!groupedRoutes.has(r) && routeAvailableDuring(r,period));
     const routeOption=r=>option(r,availableRoutes.has(r) ? r : availableBoardRoutes.has(r) ? r+"（僅有上車）" :
       region ? r+"（無可辨識票證）" : r);
     const reformOptions=[
@@ -503,6 +511,10 @@ function resetData(rebuildRoutes, preserveView=false) {
   const unique = (values) => new Set(values).size;
   const total = edges.reduce((a,b)=>a+b.n,0);
   const hasBoardOnly=updateBoardOnly(period,route,familyRoutes);
+  const overviewRoutes=route ? familyRoutes || [route] : [
+    ...(region!==2 ? baseOverviewRoutes : []),...(region ? data.railRouteNames || [] : []),...availableRoutes
+  ].filter(name=>(!reformIds.has(name) || applicable.has(name)) && routeAvailableDuring(name,period));
+  updateOverview(overviewRoutes,period);
   const lacksOldThree = !region && three.before && (!route || route==="103") && !availableRoutes.has("舊3");
   const lacksNewFive = five.after && (!route || route==="former-five" || routeReforms.five.after.includes(route));
   const missing = !edges.length && !!route && (region || lacksOldThree || lacksNewFive);
@@ -675,30 +687,89 @@ function arc(edge) {
   return path;
 }
 
-function overview() {
-  if(view.w<510 || view.h<420 || points.length<2) return;
-  const w=145,h=174,l=view.w-w-21,t=view.h-h-42;
-  const xs=points.map(p=>p.p[0]),ys=points.map(p=>p.p[1]);
-  const xmin=Math.min(...xs),xmax=Math.max(...xs),ymin=Math.min(...ys),ymax=Math.max(...ys);
-  const scale=Math.min((w-26)/Math.max(100,xmax-xmin),(h-48)/Math.max(100,ymax-ymin));
-  const px=p=>[l+w/2+(p[0]-(xmin+xmax)/2)*scale,t+(h+22)/2-(p[1]-(ymin+ymax)/2)*scale];
-  ctx.fillStyle="#10191def";ctx.strokeStyle="#4e6869";ctx.lineWidth=1;
-  ctx.beginPath();ctx.roundRect(l,t,w,h,9);ctx.fill();ctx.stroke();
-  ctx.save();ctx.beginPath();ctx.rect(l+8,t+28,w-16,h-36);ctx.clip();
-  ctx.strokeStyle="#4a6b6b";ctx.lineWidth=.55;
-  for(const path of data.districts){
-    ctx.beginPath();
-    for(let i=0;i<path.length;i+=2){
-      const xy=px([path[i],path[i+1]]);if(i)ctx.lineTo(...xy);else ctx.moveTo(...xy);
+function updateOverview(routes,period) {
+  const names=[...new Set(routes)];
+  const stopLocations=new Map();
+  function addStop(position, activity=0){
+    if(!position) return;
+    const key=position.join(",");
+    const previous=stopLocations.get(key);
+    if(!previous || activity>previous.activity) stopLocations.set(key,{position,activity});
+  }
+  for(const name of names){
+    for(const pattern of periodStopPatterns(name,period)){
+      for(const [,id] of pattern.stops) addStop(data.routeStopNodes[id]?.p);
     }
-    ctx.stroke();
   }
-  for(const p of points){
-    ctx.fillStyle=p.in?"#ffda83":"#66ded2";ctx.beginPath();ctx.arc(...px(p.p),1.45,0,Math.PI*2);ctx.fill();
+  for(const group of boardOnlyGroups.values()){
+    for(const id of group.ids) addStop(data.nodes[id]?.p,1);
   }
-  ctx.restore();
-  ctx.textAlign="left";ctx.font='12px "Microsoft JhengHei",sans-serif';ctx.fillStyle="#c3dad7";
-  ctx.fillText("全部站牌位置",l+12,t+19);
+  for(const point of points) addStop(point.p,point.in ? 2 : 1);
+  overviewContent={stops:[...stopLocations.values()].sort((a,b)=>a.activity-b.activity),
+    shapes:names.map(name=>stationRouteShape(name,period)).filter(Boolean)};
+  overviewDirty=true;
+}
+
+function renderOverview() {
+  const {width,height}=overviewSize;
+  overviewCanvas.width=Math.round(width*view.pixel);
+  overviewCanvas.height=Math.round(height*view.pixel);
+  const mini=overviewContext;
+  mini.setTransform(overviewCanvas.width/width,0,0,overviewCanvas.height/height,0,0);
+  const {stops,shapes}=overviewContent;
+  let xmin=Infinity,xmax=-Infinity,ymin=Infinity,ymax=-Infinity;
+  function extend(x,y){
+    xmin=Math.min(xmin,x);xmax=Math.max(xmax,x);
+    ymin=Math.min(ymin,y);ymax=Math.max(ymax,y);
+  }
+  for(const {position} of stops) extend(...position);
+  for(const {paths} of shapes){
+    for(const path of paths) for(let index=0;index<path.length;index+=2) extend(path[index],path[index+1]);
+  }
+  const scale=Math.min((width-26)/Math.max(100,xmax-xmin),(height-57)/Math.max(100,ymax-ymin));
+  const x0=width/2-(xmin+xmax)/2*scale,y0=(height+5)/2+(ymin+ymax)/2*scale;
+  const matrix=new DOMMatrix([scale,0,0,-scale,x0,y0]);
+  function trace(paths){
+    const path=new Path2D();
+    path.addPath(groundPath(paths),matrix);
+    mini.stroke(path);
+  }
+  mini.fillStyle="#10191def";mini.strokeStyle="#4e6869";mini.lineWidth=1;
+  mini.beginPath();mini.roundRect(.5,.5,width-1,height-1,9);mini.fill();mini.stroke();
+  mini.save();mini.beginPath();mini.rect(8,25,width-16,height-49);mini.clip();
+  mini.strokeStyle="#395356";mini.lineWidth=.5;
+  trace(data.districts);
+  mini.lineCap="round";mini.lineJoin="round";
+  mini.globalAlpha=.78;mini.lineWidth=1.05;
+  for(const shape of shapes){
+    mini.strokeStyle=shape.color;
+    mini.setLineDash(shape.approximate ? [3,2] : []);
+    trace(shape.paths);
+  }
+  mini.globalAlpha=1;
+  mini.strokeStyle="#10191d";mini.lineWidth=.55;
+  for(const {position:[x,y],activity} of stops){
+    mini.fillStyle=activity===2 ? "#ffda83" : activity===1 ? "#66ded2" : "#a1afb2";
+    mini.beginPath();mini.arc(x0+x*scale,y0-y*scale,activity ? 1.4 : stops.length>500 ? .9 : 1.25,0,Math.PI*2);
+    mini.fill();mini.stroke();
+  }
+  mini.restore();
+  mini.font='12px "Microsoft JhengHei",sans-serif';mini.fillStyle="#c3dad7";
+  mini.fillText("全部站牌位置",12,18);
+  mini.font='10px "Microsoft JhengHei",sans-serif';mini.fillStyle="#a1afb2";
+  mini.fillText("灰點 · 本期無搭乘紀錄",12,height-8);
+  if(shapes.length===1){
+    mini.textAlign="right";mini.fillStyle=shapes[0].color;
+    mini.fillText(routeDisplayName(shapes[0].name),width-11,18,48);
+  }
+  overviewDirty=false;
+}
+
+function overview() {
+  if(view.w<510 || view.h<420 || (!overviewContent.stops.length && !overviewContent.shapes.length)) return;
+  const {width,height}=overviewSize;
+  if(overviewDirty || overviewCanvas.width!==Math.round(width*view.pixel)) renderOverview();
+  ctx.drawImage(overviewCanvas,view.w-width-21,view.h-height-42,width,height);
 }
 
 function drawRouteShapes(){
